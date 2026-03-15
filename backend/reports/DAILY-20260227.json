@@ -1,0 +1,1251 @@
+{
+  "report_id": "DAILY-20260227",
+  "report_type": "daily",
+  "title": "Daily Geospatial Intelligence Digest - 2026-02-27",
+  "date": "2026-02-27",
+  "period_start": "2026-02-26 00:00",
+  "period_end": "2026-02-27 00:00",
+  "generated_at": "2026-02-27 07:46:21",
+  "critical_alerts": [
+    {
+      "alert_id": "ALERT-20260227-000",
+      "severity_icon": "\ud83d\udea8",
+      "title_en": "CRITICAL Alert #1",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 CRITICAL \u0631\u0642\u0645 1",
+      "location_name": "Location 1",
+      "location": {
+        "lat": 26.0,
+        "lon": 50.0
+      },
+      "created_at": "2026-02-27 07:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 90,
+      "state": "new",
+      "description_en": "Description of CRITICAL alert #1",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 CRITICAL \u0631\u0642\u0645 1",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-0"
+    },
+    {
+      "alert_id": "ALERT-20260227-001",
+      "severity_icon": "\ud83d\udea8",
+      "title_en": "CRITICAL Alert #2",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 CRITICAL \u0631\u0642\u0645 2",
+      "location_name": "Location 2",
+      "location": {
+        "lat": 26.01,
+        "lon": 50.01
+      },
+      "created_at": "2026-02-27 06:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 85,
+      "state": "new",
+      "description_en": "Description of CRITICAL alert #2",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 CRITICAL \u0631\u0642\u0645 2",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-1"
+    }
+  ],
+  "high_alerts": [
+    {
+      "alert_id": "ALERT-20260227-000",
+      "severity_icon": "\u26a0\ufe0f",
+      "title_en": "HIGH Alert #1",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 1",
+      "location_name": "Location 1",
+      "location": {
+        "lat": 26.0,
+        "lon": 50.0
+      },
+      "created_at": "2026-02-27 07:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 90,
+      "state": "new",
+      "description_en": "Description of HIGH alert #1",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 1",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-0"
+    },
+    {
+      "alert_id": "ALERT-20260227-001",
+      "severity_icon": "\u26a0\ufe0f",
+      "title_en": "HIGH Alert #2",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 2",
+      "location_name": "Location 2",
+      "location": {
+        "lat": 26.01,
+        "lon": 50.01
+      },
+      "created_at": "2026-02-27 06:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 85,
+      "state": "new",
+      "description_en": "Description of HIGH alert #2",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 2",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-1"
+    },
+    {
+      "alert_id": "ALERT-20260227-002",
+      "severity_icon": "\u26a0\ufe0f",
+      "title_en": "HIGH Alert #3",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 3",
+      "location_name": "Location 3",
+      "location": {
+        "lat": 26.02,
+        "lon": 50.02
+      },
+      "created_at": "2026-02-27 05:46",
+      "affected_assets_count": 3,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2"
+      ],
+      "max_risk_score": 80,
+      "state": "new",
+      "description_en": "Description of HIGH alert #3",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 3",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-2"
+    },
+    {
+      "alert_id": "ALERT-20260227-003",
+      "severity_icon": "\u26a0\ufe0f",
+      "title_en": "HIGH Alert #4",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 4",
+      "location_name": "Location 4",
+      "location": {
+        "lat": 26.03,
+        "lon": 50.03
+      },
+      "created_at": "2026-02-27 04:46",
+      "affected_assets_count": 4,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3"
+      ],
+      "max_risk_score": 75,
+      "state": "new",
+      "description_en": "Description of HIGH alert #4",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 4",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-3"
+    },
+    {
+      "alert_id": "ALERT-20260227-004",
+      "severity_icon": "\u26a0\ufe0f",
+      "title_en": "HIGH Alert #5",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 5",
+      "location_name": "Location 5",
+      "location": {
+        "lat": 26.04,
+        "lon": 50.04
+      },
+      "created_at": "2026-02-27 03:46",
+      "affected_assets_count": 5,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3",
+        "Asset 4"
+      ],
+      "max_risk_score": 70,
+      "state": "new",
+      "description_en": "Description of HIGH alert #5",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 HIGH \u0631\u0642\u0645 5",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-4"
+    }
+  ],
+  "medium_alerts": [
+    {
+      "alert_id": "ALERT-20260227-000",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #1",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 1",
+      "location_name": "Location 1",
+      "location": {
+        "lat": 26.0,
+        "lon": 50.0
+      },
+      "created_at": "2026-02-27 07:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 90,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #1",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 1",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-0"
+    },
+    {
+      "alert_id": "ALERT-20260227-001",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #2",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 2",
+      "location_name": "Location 2",
+      "location": {
+        "lat": 26.01,
+        "lon": 50.01
+      },
+      "created_at": "2026-02-27 06:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 85,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #2",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 2",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-1"
+    },
+    {
+      "alert_id": "ALERT-20260227-002",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #3",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 3",
+      "location_name": "Location 3",
+      "location": {
+        "lat": 26.02,
+        "lon": 50.02
+      },
+      "created_at": "2026-02-27 05:46",
+      "affected_assets_count": 3,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2"
+      ],
+      "max_risk_score": 80,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #3",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 3",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-2"
+    },
+    {
+      "alert_id": "ALERT-20260227-003",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #4",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 4",
+      "location_name": "Location 4",
+      "location": {
+        "lat": 26.03,
+        "lon": 50.03
+      },
+      "created_at": "2026-02-27 04:46",
+      "affected_assets_count": 4,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3"
+      ],
+      "max_risk_score": 75,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #4",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 4",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-3"
+    },
+    {
+      "alert_id": "ALERT-20260227-004",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #5",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 5",
+      "location_name": "Location 5",
+      "location": {
+        "lat": 26.04,
+        "lon": 50.04
+      },
+      "created_at": "2026-02-27 03:46",
+      "affected_assets_count": 5,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3",
+        "Asset 4"
+      ],
+      "max_risk_score": 70,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #5",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 5",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-4"
+    },
+    {
+      "alert_id": "ALERT-20260227-005",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #6",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 6",
+      "location_name": "Location 6",
+      "location": {
+        "lat": 26.05,
+        "lon": 50.05
+      },
+      "created_at": "2026-02-27 02:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 65,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #6",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 6",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-5"
+    },
+    {
+      "alert_id": "ALERT-20260227-006",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #7",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 7",
+      "location_name": "Location 7",
+      "location": {
+        "lat": 26.06,
+        "lon": 50.06
+      },
+      "created_at": "2026-02-27 01:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 60,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #7",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 7",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-6"
+    },
+    {
+      "alert_id": "ALERT-20260227-007",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #8",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 8",
+      "location_name": "Location 8",
+      "location": {
+        "lat": 26.07,
+        "lon": 50.07
+      },
+      "created_at": "2026-02-27 00:46",
+      "affected_assets_count": 3,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2"
+      ],
+      "max_risk_score": 55,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #8",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 8",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-7"
+    },
+    {
+      "alert_id": "ALERT-20260227-008",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #9",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 9",
+      "location_name": "Location 9",
+      "location": {
+        "lat": 26.08,
+        "lon": 50.08
+      },
+      "created_at": "2026-02-26 23:46",
+      "affected_assets_count": 4,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3"
+      ],
+      "max_risk_score": 50,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #9",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 9",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-8"
+    },
+    {
+      "alert_id": "ALERT-20260227-009",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #10",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 10",
+      "location_name": "Location 10",
+      "location": {
+        "lat": 26.09,
+        "lon": 50.09
+      },
+      "created_at": "2026-02-26 22:46",
+      "affected_assets_count": 5,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3",
+        "Asset 4"
+      ],
+      "max_risk_score": 45,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #10",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 10",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-9"
+    },
+    {
+      "alert_id": "ALERT-20260227-010",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #11",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 11",
+      "location_name": "Location 11",
+      "location": {
+        "lat": 26.1,
+        "lon": 50.1
+      },
+      "created_at": "2026-02-26 21:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 40,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #11",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 11",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-10"
+    },
+    {
+      "alert_id": "ALERT-20260227-011",
+      "severity_icon": "\u26a1",
+      "title_en": "MEDIUM Alert #12",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 12",
+      "location_name": "Location 12",
+      "location": {
+        "lat": 26.11,
+        "lon": 50.11
+      },
+      "created_at": "2026-02-26 20:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 35,
+      "state": "new",
+      "description_en": "Description of MEDIUM alert #12",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 MEDIUM \u0631\u0642\u0645 12",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-11"
+    }
+  ],
+  "low_alerts": [
+    {
+      "alert_id": "ALERT-20260227-000",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #1",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 1",
+      "location_name": "Location 1",
+      "location": {
+        "lat": 26.0,
+        "lon": 50.0
+      },
+      "created_at": "2026-02-27 07:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 90,
+      "state": "new",
+      "description_en": "Description of LOW alert #1",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 1",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-0"
+    },
+    {
+      "alert_id": "ALERT-20260227-001",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #2",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 2",
+      "location_name": "Location 2",
+      "location": {
+        "lat": 26.01,
+        "lon": 50.01
+      },
+      "created_at": "2026-02-27 06:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 85,
+      "state": "new",
+      "description_en": "Description of LOW alert #2",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 2",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-1"
+    },
+    {
+      "alert_id": "ALERT-20260227-002",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #3",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 3",
+      "location_name": "Location 3",
+      "location": {
+        "lat": 26.02,
+        "lon": 50.02
+      },
+      "created_at": "2026-02-27 05:46",
+      "affected_assets_count": 3,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2"
+      ],
+      "max_risk_score": 80,
+      "state": "new",
+      "description_en": "Description of LOW alert #3",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 3",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-2"
+    },
+    {
+      "alert_id": "ALERT-20260227-003",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #4",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 4",
+      "location_name": "Location 4",
+      "location": {
+        "lat": 26.03,
+        "lon": 50.03
+      },
+      "created_at": "2026-02-27 04:46",
+      "affected_assets_count": 4,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3"
+      ],
+      "max_risk_score": 75,
+      "state": "new",
+      "description_en": "Description of LOW alert #4",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 4",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-3"
+    },
+    {
+      "alert_id": "ALERT-20260227-004",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #5",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 5",
+      "location_name": "Location 5",
+      "location": {
+        "lat": 26.04,
+        "lon": 50.04
+      },
+      "created_at": "2026-02-27 03:46",
+      "affected_assets_count": 5,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2",
+        "Asset 3",
+        "Asset 4"
+      ],
+      "max_risk_score": 70,
+      "state": "new",
+      "description_en": "Description of LOW alert #5",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 5",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-4"
+    },
+    {
+      "alert_id": "ALERT-20260227-005",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #6",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 6",
+      "location_name": "Location 6",
+      "location": {
+        "lat": 26.05,
+        "lon": 50.05
+      },
+      "created_at": "2026-02-27 02:46",
+      "affected_assets_count": 1,
+      "affected_assets": [
+        "Asset 0"
+      ],
+      "max_risk_score": 65,
+      "state": "new",
+      "description_en": "Description of LOW alert #6",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 6",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        }
+      ],
+      "evidence_count": 3,
+      "evidence_url": "/evidence/alert-5"
+    },
+    {
+      "alert_id": "ALERT-20260227-006",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #7",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 7",
+      "location_name": "Location 7",
+      "location": {
+        "lat": 26.06,
+        "lon": 50.06
+      },
+      "created_at": "2026-02-27 01:46",
+      "affected_assets_count": 2,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1"
+      ],
+      "max_risk_score": 60,
+      "state": "new",
+      "description_en": "Description of LOW alert #7",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 7",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        }
+      ],
+      "evidence_count": 1,
+      "evidence_url": "/evidence/alert-6"
+    },
+    {
+      "alert_id": "ALERT-20260227-007",
+      "severity_icon": "\u2139\ufe0f",
+      "title_en": "LOW Alert #8",
+      "title_ar": "\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 8",
+      "location_name": "Location 8",
+      "location": {
+        "lat": 26.07,
+        "lon": 50.07
+      },
+      "created_at": "2026-02-27 00:46",
+      "affected_assets_count": 3,
+      "affected_assets": [
+        "Asset 0",
+        "Asset 1",
+        "Asset 2"
+      ],
+      "max_risk_score": 55,
+      "state": "new",
+      "description_en": "Description of LOW alert #8",
+      "description_ar": "\u0648\u0635\u0641 \u0627\u0644\u062a\u0646\u0628\u064a\u0647 LOW \u0631\u0642\u0645 8",
+      "asset_risks": [
+        {
+          "asset_name": "Asset 0",
+          "distance_km": 1.5,
+          "risk_score": 85,
+          "recommendation": "Inspect asset 0 immediately"
+        },
+        {
+          "asset_name": "Asset 1",
+          "distance_km": 3.0,
+          "risk_score": 75,
+          "recommendation": "Inspect asset 1 immediately"
+        },
+        {
+          "asset_name": "Asset 2",
+          "distance_km": 4.5,
+          "risk_score": 65,
+          "recommendation": "Inspect asset 2 immediately"
+        }
+      ],
+      "evidence_count": 2,
+      "evidence_url": "/evidence/alert-7"
+    }
+  ],
+  "critical_count": 2,
+  "high_count": 5,
+  "medium_count": 12,
+  "low_count": 8,
+  "critical_percentage": 7.4,
+  "high_percentage": 18.5,
+  "medium_percentage": 44.4,
+  "low_percentage": 29.6,
+  "assets_at_risk": [
+    {
+      "name": "Asset A",
+      "type": "oil_pipeline",
+      "risk": 85,
+      "distance": 2.5,
+      "recommendation": "Inspect within 24 hours"
+    },
+    {
+      "name": "Asset B",
+      "type": "water_reservoir",
+      "risk": 82,
+      "distance": 5.0,
+      "recommendation": "Inspect within 22 hours"
+    },
+    {
+      "name": "Asset C",
+      "type": "power_substation",
+      "risk": 79,
+      "distance": 7.5,
+      "recommendation": "Inspect within 20 hours"
+    },
+    {
+      "name": "Asset D",
+      "type": "residential_area",
+      "risk": 76,
+      "distance": 10.0,
+      "recommendation": "Inspect within 18 hours"
+    },
+    {
+      "name": "Asset E",
+      "type": "oil_pipeline",
+      "risk": 73,
+      "distance": 12.5,
+      "recommendation": "Inspect within 16 hours"
+    },
+    {
+      "name": "Asset F",
+      "type": "water_reservoir",
+      "risk": 70,
+      "distance": 15.0,
+      "recommendation": "Inspect within 14 hours"
+    },
+    {
+      "name": "Asset G",
+      "type": "power_substation",
+      "risk": 67,
+      "distance": 17.5,
+      "recommendation": "Inspect within 12 hours"
+    },
+    {
+      "name": "Asset H",
+      "type": "residential_area",
+      "risk": 64,
+      "distance": 20.0,
+      "recommendation": "Inspect within 10 hours"
+    },
+    {
+      "name": "Asset I",
+      "type": "oil_pipeline",
+      "risk": 61,
+      "distance": 22.5,
+      "recommendation": "Inspect within 8 hours"
+    },
+    {
+      "name": "Asset J",
+      "type": "water_reservoir",
+      "risk": 58,
+      "distance": 25.0,
+      "recommendation": "Inspect within 6 hours"
+    },
+    {
+      "name": "Asset K",
+      "type": "power_substation",
+      "risk": 55,
+      "distance": 27.5,
+      "recommendation": "Inspect within 4 hours"
+    },
+    {
+      "name": "Asset L",
+      "type": "residential_area",
+      "risk": 52,
+      "distance": 30.0,
+      "recommendation": "Inspect within 2 hours"
+    },
+    {
+      "name": "Asset M",
+      "type": "oil_pipeline",
+      "risk": 49,
+      "distance": 32.5,
+      "recommendation": "Inspect within 0 hours"
+    },
+    {
+      "name": "Asset N",
+      "type": "water_reservoir",
+      "risk": 46,
+      "distance": 35.0,
+      "recommendation": "Inspect within -2 hours"
+    },
+    {
+      "name": "Asset O",
+      "type": "power_substation",
+      "risk": 43,
+      "distance": 37.5,
+      "recommendation": "Inspect within -4 hours"
+    }
+  ],
+  "fire_count": 3,
+  "fire_change": 15.0,
+  "construction_count": 8,
+  "construction_change": -20.0,
+  "vegetation_loss_area": 12.5,
+  "vegetation_change": 8.0,
+  "water_changes_count": 2,
+  "geographic_hotspots": [
+    {
+      "region": "Al-Khobar",
+      "event_count": 12,
+      "primary_event_type": "construction"
+    },
+    {
+      "region": "Dammam",
+      "event_count": 8,
+      "primary_event_type": "fire"
+    },
+    {
+      "region": "Dhahran",
+      "event_count": 5,
+      "primary_event_type": "vegetation_loss"
+    }
+  ],
+  "completed_actions": [
+    {
+      "description": "Fire near Pipeline A extinguished",
+      "resolved_time": "01:46",
+      "resolved_by": "Emergency Team 1"
+    },
+    {
+      "description": "Illegal construction site inspected",
+      "resolved_time": "19:46",
+      "resolved_by": "Enforcement Officer Ahmed"
+    }
+  ],
+  "daily_recommendations": [
+    {
+      "priority_icon": "\ud83d\udea8",
+      "title": "Inspect Pipeline Section B",
+      "reason": "Detected vegetation encroachment within 30m",
+      "deadline": "By 18:00 today",
+      "assignee": "Maintenance Team 3"
+    },
+    {
+      "priority_icon": "\u26a0\ufe0f",
+      "title": "Monitor Reservoir Water Levels",
+      "reason": "Decreased by 15% this week",
+      "deadline": "Daily monitoring for next 7 days",
+      "assignee": "Water Authority"
+    }
+  ],
+  "total_alerts": 27,
+  "open_alerts": 12,
+  "avg_ack_time": 8.5,
+  "avg_resolution_time": 4.2,
+  "satellite_availability": 98.5,
+  "detection_accuracy": 94.2,
+  "false_positive_rate": 5.8,
+  "images_analyzed": 24,
+  "cloud_free_percentage": 78.0,
+  "area_monitored_km2": 15240.0,
+  "admin_contact": "gis@example.com",
+  "next_report_time": "2026-02-28 00:00",
+  "full_report_url": "/reports/DAILY-20260227",
+  "evidence_url": "/reports/DAILY-20260227/evidence"
+}

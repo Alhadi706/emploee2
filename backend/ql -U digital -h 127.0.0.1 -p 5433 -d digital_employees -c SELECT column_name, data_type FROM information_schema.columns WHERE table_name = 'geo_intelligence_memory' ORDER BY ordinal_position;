@@ -1,0 +1,58 @@
+                                                Table "public.geo_intelligence_memory"
+           Column           |            Type             | Collation | Nullable |                       Default                       
+----------------------------+-----------------------------+-----------+----------+-----------------------------------------------------
+ id                         | integer                     |           | not null | nextval('geo_intelligence_memory_id_seq'::regclass)
+ location_name              | character varying(255)      |           |          | 
+ center_lat                 | double precision            |           | not null | 
+ center_lon                 | double precision            |           | not null | 
+ radius_km                  | double precision            |           | not null | 
+ geometry                   | geometry(Polygon,4326)      |           |          | 
+ satellite_source           | character varying(50)       |           | not null | 
+ image_id                   | character varying(255)      |           | not null | 
+ acquisition_date           | timestamp without time zone |           | not null | 
+ cloud_cover_pct            | double precision            |           |          | 
+ ndvi_min                   | double precision            |           |          | 
+ ndvi_max                   | double precision            |           |          | 
+ ndvi_mean                  | double precision            |           |          | 
+ ndvi_std                   | double precision            |           |          | 
+ vegetation_health_score    | double precision            |           |          | 
+ ndwi_min                   | double precision            |           |          | 
+ ndwi_max                   | double precision            |           |          | 
+ ndwi_mean                  | double precision            |           |          | 
+ water_body_area_km2        | double precision            |           |          | 
+ nbr_min                    | double precision            |           |          | 
+ nbr_max                    | double precision            |           |          | 
+ nbr_mean                   | double precision            |           |          | 
+ burn_severity_score        | double precision            |           |          | 
+ has_change_detection       | boolean                     |           |          | false
+ previous_analysis_id       | integer                     |           |          | 
+ vegetation_change_pct      | double precision            |           |          | 
+ urban_change_detected      | boolean                     |           |          | false
+ water_change_detected      | boolean                     |           |          | false
+ analysis_confidence        | double precision            |           |          | 
+ spatial_resolution_m       | double precision            |           |          | 
+ analysis_algorithm_version | character varying(50)       |           |          | 
+ analyzed_at                | timestamp without time zone |           |          | CURRENT_TIMESTAMP
+ analysis_type              | character varying(50)       |           |          | 
+ processing_time_seconds    | integer                     |           |          | 
+ reported_to_authorities    | text[]                      |           |          | 
+ priority_level             | character varying(20)       |           |          | 'normal'::character varying
+ env_alert_vegetation_loss  | boolean                     |           |          | false
+ env_alert_fire_risk        | boolean                     |           |          | false
+ env_alert_water_stress     | boolean                     |           |          | false
+ env_alert_raised_at        | timestamp without time zone |           |          | 
+Indexes:
+    "geo_intelligence_memory_pkey" PRIMARY KEY, btree (id)
+    "idx_geo_memory_date" btree (acquisition_date DESC)
+    "idx_geo_memory_env_alerts" btree (env_alert_vegetation_loss, env_alert_fire_risk, env_alert_water_stress)
+    "idx_geo_memory_location" gist (geometry)
+    "idx_geo_memory_location_date" btree (center_lat, center_lon, acquisition_date DESC)
+    "idx_geo_memory_priority" btree (priority_level, acquisition_date DESC)
+    "unique_location_image" UNIQUE CONSTRAINT, btree (center_lat, center_lon, radius_km, image_id)
+Foreign-key constraints:
+    "geo_intelligence_memory_previous_analysis_id_fkey" FOREIGN KEY (previous_analysis_id) REFERENCES geo_intelligence_memory(id)
+Referenced by:
+    TABLE "decision_intelligence_log" CONSTRAINT "decision_intelligence_log_intelligence_memory_id_fkey" FOREIGN KEY (intelligence_memory_id) REFERENCES geo_intelligence_memory(id)
+    TABLE "environmental_alerts" CONSTRAINT "environmental_alerts_intelligence_memory_id_fkey" FOREIGN KEY (intelligence_memory_id) REFERENCES geo_intelligence_memory(id)
+    TABLE "geo_intelligence_memory" CONSTRAINT "geo_intelligence_memory_previous_analysis_id_fkey" FOREIGN KEY (previous_analysis_id) REFERENCES geo_intelligence_memory(id)
+

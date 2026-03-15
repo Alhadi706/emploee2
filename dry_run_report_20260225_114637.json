@@ -1,0 +1,313 @@
+{
+  "test_run": {
+    "timestamp": "2026-02-25T11:46:37.114575",
+    "total_scenarios": 10,
+    "passed": 0,
+    "failed": 10,
+    "success_rate": 0.0
+  },
+  "scenarios": [
+    {
+      "id": 1,
+      "name": "\u2705 Accountant Creates Journal Entry",
+      "description": "Accountant creates a valid journal entry for active project",
+      "user": {
+        "id": 5,
+        "username": "ahmad.hassan",
+        "full_name": "Ahmad Hassan",
+        "role": "ACCOUNTANT"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": null,
+      "action": "CREATE",
+      "expected_result": true,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.23900000000000002,
+      "error": null
+    },
+    {
+      "id": 2,
+      "name": "\u2705 Finance Manager Approves Valid Entry",
+      "description": "Finance Manager approves entry created by Accountant",
+      "user": {
+        "id": 7,
+        "username": "fatima.abdallah",
+        "full_name": "Fatima Abdallah",
+        "role": "FINANCE_MANAGER"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "APPROVE",
+      "expected_result": true,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.256,
+      "error": null
+    },
+    {
+      "id": 3,
+      "name": "\u2705 Finance Manager Posts Approved Entry",
+      "description": "Finance Manager posts approved entry to ledger",
+      "user": {
+        "id": 7,
+        "username": "fatima.abdallah",
+        "full_name": "Fatima Abdallah",
+        "role": "FINANCE_MANAGER"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "POST",
+      "expected_result": true,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.223,
+      "error": null
+    },
+    {
+      "id": 4,
+      "name": "\u2705 Executive Closes Project",
+      "description": "Executive closes completed project",
+      "user": {
+        "id": 1,
+        "username": "moh.abdalla",
+        "full_name": "Mohamed Abdalla",
+        "role": "EXECUTIVE"
+      },
+      "entity_type": "PROJECT",
+      "entity_id": 15,
+      "action": "CLOSE",
+      "expected_result": true,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.21000000000000002,
+      "error": null
+    },
+    {
+      "id": 5,
+      "name": "\u2705 Project Manager Creates Project",
+      "description": "Project Manager creates new project",
+      "user": {
+        "id": 10,
+        "username": "omar.salem",
+        "full_name": "Omar Salem",
+        "role": "PROJECT_MANAGER"
+      },
+      "entity_type": "PROJECT",
+      "entity_id": null,
+      "action": "CREATE",
+      "expected_result": true,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.14200000000000002,
+      "error": null
+    },
+    {
+      "id": 6,
+      "name": "\u274c Accountant Tries to Approve Entry",
+      "description": "Accountant attempts to approve journal entry (wrong role)",
+      "user": {
+        "id": 5,
+        "username": "ahmad.hassan",
+        "full_name": "Ahmad Hassan",
+        "role": "ACCOUNTANT"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "APPROVE",
+      "expected_result": false,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.241,
+      "error": null
+    },
+    {
+      "id": 7,
+      "name": "\u274c Finance Manager Approves Own Entry",
+      "description": "Finance Manager tries to approve entry they created",
+      "user": {
+        "id": 7,
+        "username": "fatima.abdallah",
+        "full_name": "Fatima Abdallah",
+        "role": "FINANCE_MANAGER"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 102,
+      "action": "APPROVE",
+      "expected_result": false,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.207,
+      "error": null
+    },
+    {
+      "id": 8,
+      "name": "\u274c Project Manager Tries to Close Project",
+      "description": "Project Manager attempts to close project (needs EXECUTIVE)",
+      "user": {
+        "id": 10,
+        "username": "omar.salem",
+        "full_name": "Omar Salem",
+        "role": "PROJECT_MANAGER"
+      },
+      "entity_type": "PROJECT",
+      "entity_id": 15,
+      "action": "CLOSE",
+      "expected_result": false,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.207,
+      "error": null
+    },
+    {
+      "id": 9,
+      "name": "\u274c Add Entry to Closed Project",
+      "description": "Accountant tries to create entry for closed project",
+      "user": {
+        "id": 5,
+        "username": "ahmad.hassan",
+        "full_name": "Ahmad Hassan",
+        "role": "ACCOUNTANT"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": null,
+      "action": "CREATE",
+      "expected_result": false,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.132,
+      "error": null
+    },
+    {
+      "id": 10,
+      "name": "\u274c Accountant Tries to Post Entry",
+      "description": "Accountant attempts to post entry to ledger (needs FINANCE_MANAGER)",
+      "user": {
+        "id": 5,
+        "username": "ahmad.hassan",
+        "full_name": "Ahmad Hassan",
+        "role": "ACCOUNTANT"
+      },
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "POST",
+      "expected_result": false,
+      "actual_result": false,
+      "actual_reason": "Governance check failed: No module named 'models'",
+      "passed": false,
+      "execution_time_ms": 0.222,
+      "error": null
+    }
+  ],
+  "governance_log": [
+    {
+      "timestamp": "2026-02-25T11:46:37.112321",
+      "user": "ahmad.hassan",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": null,
+      "action": "CREATE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.112667",
+      "user": "fatima.abdallah",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "APPROVE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.112924",
+      "user": "fatima.abdallah",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "POST",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.113164",
+      "user": "moh.abdalla",
+      "entity_type": "PROJECT",
+      "entity_id": 15,
+      "action": "CLOSE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.113326",
+      "user": "omar.salem",
+      "entity_type": "PROJECT",
+      "entity_id": null,
+      "action": "CREATE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.113583",
+      "user": "ahmad.hassan",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "APPROVE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.113813",
+      "user": "fatima.abdallah",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 102,
+      "action": "APPROVE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.114034",
+      "user": "omar.salem",
+      "entity_type": "PROJECT",
+      "entity_id": 15,
+      "action": "CLOSE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.114189",
+      "user": "ahmad.hassan",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": null,
+      "action": "CREATE",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    },
+    {
+      "timestamp": "2026-02-25T11:46:37.114421",
+      "user": "ahmad.hassan",
+      "entity_type": "JOURNAL_ENTRY",
+      "entity_id": 101,
+      "action": "POST",
+      "decision": false,
+      "reason": "Governance check failed: No module named 'models'",
+      "rule_ids": []
+    }
+  ]
+}

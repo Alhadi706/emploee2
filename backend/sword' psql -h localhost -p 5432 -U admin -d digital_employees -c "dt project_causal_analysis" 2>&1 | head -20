@@ -1,0 +1,6 @@
+            simulation_id             | scenario_type | time_horizon_years | current_risk_score | projected_risk_score | risk_reduction_percentage | confidence_score | financial_impact_estimate_median 
+--------------------------------------+---------------+--------------------+--------------------+----------------------+---------------------------+------------------+----------------------------------
+ 798eb377-ad1d-4760-9817-4a0a72069736 | upgrade       |                  3 |              32.75 |                12.71 |                     61.20 |            79.50 |                       1593000.00
+ 32f54c27-8f70-4edc-8029-9d90a78372ee | maintenance   |                  5 |              32.75 |                25.38 |                     22.50 |            79.50 |                        331875.00
+(2 rows)
+

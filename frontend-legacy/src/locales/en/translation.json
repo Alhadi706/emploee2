@@ -1,0 +1,76 @@
+{
+  "topbar": {
+    "search": "Search spatial assets, events, coordinates...",
+    "libya": "Libya",
+    "gmmra": "Great Man Made River Authority",
+    "system1": "Sarir-Tazerbo System",
+    "system2": "Hasawna System",
+    "system3": "Gaddamis-Zuwara System",
+    "system4": "Qardabiya-Seddada System",
+    "role": "System Director"
+  },
+  "layerManager": {
+    "title": "LAYER MANAGER",
+    "filter": "Filter layers...",
+    "water": "Water Infrastructure",
+    "electricity": "Power Grid",
+    "sensors": "IoT & Telemetry",
+    "satellite": "Satellite (Copernicus)",
+    "pipelines": "Main Pipelines",
+    "pumps": "Pump Stations",
+    "wells": "Extraction Wells",
+    "substations": "Substations",
+    "transmission": "Transmission Lines",
+    "flow_sensors": "Flow Rate Sensors",
+    "quality_sensors": "Water Quality nodes",
+    "sentinel_true": "Sentinel-2 True Color",
+    "ndvi": "NDVI Index"
+  },
+  "ai": {
+    "title": "COGNITIVE ENGINE",
+    "subtitle": "Engineering AI Advisor",
+    "quickActions": "Quick Actions",
+    "analyzeRisk": "Analyze Risk",
+    "predictFailures": "Predict Failures",
+    "generateReport": "Generate Report",
+    "placeholder": "Ask spatial intelligence...",
+    "msg1": "Are there any anomalies in the Sarir-Tazerbo pipeline pressure today?",
+    "msg2": "Yes, I detected a 4.2% pressure drop at Pump Station #4.",
+    "reasoning": "View Reasoning Path",
+    "step1": "Query telemetry DB for PS-4 (last 24h)",
+    "step2": "Compare with baseline LSTM model prediction",
+    "step3": "Cross-reference maintenance logs (No planned tasks found)",
+    "step4": "Conclusion: Unplanned pressure drop event.",
+    "showMap": "Show on Map",
+    "workOrder": "Create Work Order"
+  },
+  "dashboard": {
+    "title": "Live Operational Telemetry - Sarir-Tazerbo System",
+    "flow": "Flow Rate",
+    "quality": "Water Quality Index",
+    "alerts": "Active Alerts",
+    "maintenance": "Pending Maintenance",
+    "cost": "Est. Operation Cost",
+    "vs_baseline": "vs Baseline",
+    "optimal": "All nodes optimal",
+    "critical": "Critical",
+    "tasks": "Tasks",
+    "efficiency": "efficiency gain"
+  },
+  "login": {
+    "system": "Sovereign Spatial ERP",
+    "subtitle": "National Resource Intelligence",
+    "org": "Organization Login",
+    "demo": "Interactive Demo",
+    "request": "Request Integration Access"
+  },
+  "gis": {
+    "select": "Select",
+    "point": "Draw Point",
+    "line": "Draw Line",
+    "polygon": "Draw Polygon",
+    "modify": "Modify",
+    "delete": "Delete",
+    "measure": "Measure"
+  }
+}

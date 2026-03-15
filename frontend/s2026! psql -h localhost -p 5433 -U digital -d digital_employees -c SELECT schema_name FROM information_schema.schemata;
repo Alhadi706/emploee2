@@ -1,0 +1,15 @@
+             List of schemas
+        Name         |       Owner       
+---------------------+-------------------
+ ai_reports          | postgres
+ asset_intelligence  | postgres
+ demo_environment    | postgres
+ gis_workspace       | postgres
+ platform_validation | postgres
+ project_hierarchy   | postgres
+ public              | pg_database_owner
+ satellite_data      | postgres
+ spatial_ai          | postgres
+ stress_testing      | postgres
+(10 rows)
+

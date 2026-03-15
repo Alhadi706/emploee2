@@ -1,0 +1,2380 @@
+{
+  "metadata": {
+    "start_date": "2026-02-27",
+    "end_date": "2026-03-29",
+    "total_days": 30,
+    "agents": 8
+  },
+  "summary": {
+    "total_workflows": 313,
+    "completed": 136,
+    "bypassed": 174,
+    "manual_override": 8
+  },
+  "weekly_reports": {
+    "week_1": {
+      "week": 1,
+      "period": "2026-02-27 to 2026-03-06",
+      "summary": {
+        "total_workflows": 78,
+        "completed": 33,
+        "manual_override": 2,
+        "bypassed": 44,
+        "completion_rate": 0.4230769230769231,
+        "bypass_rate": 0.5641025641025641
+      },
+      "by_workflow_type": {
+        "maintenance_request": {
+          "count": 36,
+          "completed": 9,
+          "bypassed": 27
+        },
+        "finance_approval": {
+          "count": 7,
+          "completed": 3,
+          "bypassed": 4
+        },
+        "correspondence": {
+          "count": 13,
+          "completed": 8,
+          "bypassed": 5
+        },
+        "inventory_movement": {
+          "count": 22,
+          "completed": 14,
+          "bypassed": 8
+        }
+      },
+      "by_agent": {
+        "Khalid Al-Shehri": {
+          "role": "System Admin",
+          "actions": 28,
+          "avg_duration": 7.8
+        },
+        "Fahad Al-Mutairi": {
+          "role": "Department Manager",
+          "actions": 35,
+          "avg_duration": 5.748571428571428
+        },
+        "Sara Al-Dosari": {
+          "role": "Section Manager",
+          "actions": 18,
+          "avg_duration": 3.0666666666666664
+        },
+        "Noura Al-Qahtani": {
+          "role": "Office Coordinator",
+          "actions": 41,
+          "avg_duration": 9.3
+        },
+        "Fatima Al-Ghamdi": {
+          "role": "Finance Officer",
+          "actions": 3,
+          "avg_duration": 36.833333333333336
+        },
+        "Mohammed": {
+          "role": "Technician",
+          "actions": 38,
+          "avg_duration": 54.097368421052636
+        }
+      },
+      "friction_points": [],
+      "top_bypassed_features": []
+    },
+    "week_2": {
+      "week": 2,
+      "period": "2026-03-06 to 2026-03-13",
+      "summary": {
+        "total_workflows": 76,
+        "completed": 35,
+        "manual_override": 1,
+        "bypassed": 41,
+        "completion_rate": 0.4605263157894737,
+        "bypass_rate": 0.5394736842105263
+      },
+      "by_workflow_type": {
+        "maintenance_request": {
+          "count": 34,
+          "completed": 6,
+          "bypassed": 28
+        },
+        "finance_approval": {
+          "count": 9,
+          "completed": 5,
+          "bypassed": 4
+        },
+        "correspondence": {
+          "count": 13,
+          "completed": 11,
+          "bypassed": 2
+        },
+        "inventory_movement": {
+          "count": 20,
+          "completed": 13,
+          "bypassed": 7
+        }
+      },
+      "by_agent": {
+        "Khalid Al-Shehri": {
+          "role": "System Admin",
+          "actions": 26,
+          "avg_duration": 7.703846153846156
+        },
+        "Fahad Al-Mutairi": {
+          "role": "Department Manager",
+          "actions": 41,
+          "avg_duration": 6.195121951219512
+        },
+        "Sara Al-Dosari": {
+          "role": "Section Manager",
+          "actions": 19,
+          "avg_duration": 3.1842105263157894
+        },
+        "Noura Al-Qahtani": {
+          "role": "Office Coordinator",
+          "actions": 43,
+          "avg_duration": 9.023255813953488
+        },
+        "Fatima Al-Ghamdi": {
+          "role": "Finance Officer",
+          "actions": 5,
+          "avg_duration": 33.1
+        },
+        "Mohammed": {
+          "role": "Technician",
+          "actions": 33,
+          "avg_duration": 52.39090909090909
+        }
+      },
+      "friction_points": [],
+      "top_bypassed_features": []
+    },
+    "week_3": {
+      "week": 3,
+      "period": "2026-03-13 to 2026-03-20",
+      "summary": {
+        "total_workflows": 78,
+        "completed": 31,
+        "manual_override": 2,
+        "bypassed": 46,
+        "completion_rate": 0.3974358974358974,
+        "bypass_rate": 0.5897435897435898
+      },
+      "by_workflow_type": {
+        "maintenance_request": {
+          "count": 36,
+          "completed": 8,
+          "bypassed": 28
+        },
+        "finance_approval": {
+          "count": 7,
+          "completed": 5,
+          "bypassed": 2
+        },
+        "correspondence": {
+          "count": 14,
+          "completed": 7,
+          "bypassed": 7
+        },
+        "inventory_movement": {
+          "count": 21,
+          "completed": 12,
+          "bypassed": 9
+        }
+      },
+      "by_agent": {
+        "Khalid Al-Shehri": {
+          "role": "System Admin",
+          "actions": 25,
+          "avg_duration": 7.692
+        },
+        "Fahad Al-Mutairi": {
+          "role": "Department Manager",
+          "actions": 32,
+          "avg_duration": 6.268750000000001
+        },
+        "Sara Al-Dosari": {
+          "role": "Section Manager",
+          "actions": 18,
+          "avg_duration": 3.066666666666667
+        },
+        "Noura Al-Qahtani": {
+          "role": "Office Coordinator",
+          "actions": 42,
+          "avg_duration": 10.028571428571428
+        },
+        "Fatima Al-Ghamdi": {
+          "role": "Finance Officer",
+          "actions": 5,
+          "avg_duration": 31.360000000000003
+        },
+        "Mohammed": {
+          "role": "Technician",
+          "actions": 33,
+          "avg_duration": 50.68181818181819
+        }
+      },
+      "friction_points": [],
+      "top_bypassed_features": []
+    },
+    "week_4": {
+      "week": 4,
+      "period": "2026-03-20 to 2026-03-27",
+      "summary": {
+        "total_workflows": 74,
+        "completed": 35,
+        "manual_override": 3,
+        "bypassed": 38,
+        "completion_rate": 0.47297297297297297,
+        "bypass_rate": 0.5135135135135135
+      },
+      "by_workflow_type": {
+        "maintenance_request": {
+          "count": 35,
+          "completed": 11,
+          "bypassed": 24
+        },
+        "finance_approval": {
+          "count": 7,
+          "completed": 5,
+          "bypassed": 2
+        },
+        "correspondence": {
+          "count": 13,
+          "completed": 8,
+          "bypassed": 5
+        },
+        "inventory_movement": {
+          "count": 19,
+          "completed": 12,
+          "bypassed": 7
+        }
+      },
+      "by_agent": {
+        "Khalid Al-Shehri": {
+          "role": "System Admin",
+          "actions": 24,
+          "avg_duration": 8.004166666666666
+        },
+        "Fahad Al-Mutairi": {
+          "role": "Department Manager",
+          "actions": 36,
+          "avg_duration": 5.966666666666668
+        },
+        "Sara Al-Dosari": {
+          "role": "Section Manager",
+          "actions": 20,
+          "avg_duration": 3.0949999999999998
+        },
+        "Noura Al-Qahtani": {
+          "role": "Office Coordinator",
+          "actions": 41,
+          "avg_duration": 9.602439024390243
+        },
+        "Fatima Al-Ghamdi": {
+          "role": "Finance Officer",
+          "actions": 5,
+          "avg_duration": 35.44
+        },
+        "Mohammed": {
+          "role": "Technician",
+          "actions": 36,
+          "avg_duration": 50.513888888888886
+        }
+      },
+      "friction_points": [],
+      "top_bypassed_features": []
+    }
+  },
+  "feature_heatmap": {
+    "accept_task": {
+      "used": 53,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "alternative_items": {
+      "used": 20,
+      "skipped": 35,
+      "usage_rate": 0.36363636363636365,
+      "status": "low_use"
+    },
+    "alternative_suggest": {
+      "used": 43,
+      "skipped": 10,
+      "usage_rate": 0.8113207547169812,
+      "status": "heavy_use"
+    },
+    "amount": {
+      "used": 23,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "approval_decision": {
+      "used": 18,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "approval_interface": {
+      "used": 90,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "approve": {
+      "used": 34,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "assign_task": {
+      "used": 77,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "attachments": {
+      "used": 49,
+      "skipped": 22,
+      "usage_rate": 0.6901408450704225,
+      "status": "moderate_use"
+    },
+    "auto_assign": {
+      "used": 47,
+      "skipped": 30,
+      "usage_rate": 0.6103896103896104,
+      "status": "moderate_use"
+    },
+    "availability_check": {
+      "used": 53,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "barcode_scan": {
+      "used": 47,
+      "skipped": 5,
+      "usage_rate": 0.9038461538461539,
+      "status": "heavy_use"
+    },
+    "batch_approve": {
+      "used": 85,
+      "skipped": 5,
+      "usage_rate": 0.9444444444444444,
+      "status": "heavy_use"
+    },
+    "batch_issue": {
+      "used": 41,
+      "skipped": 11,
+      "usage_rate": 0.7884615384615384,
+      "status": "moderate_use"
+    },
+    "body": {
+      "used": 48,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "breakdown": {
+      "used": 11,
+      "skipped": 12,
+      "usage_rate": 0.4782608695652174,
+      "status": "low_use"
+    },
+    "budget_available": {
+      "used": 18,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "budget_check": {
+      "used": 52,
+      "skipped": 38,
+      "usage_rate": 0.5777777777777777,
+      "status": "moderate_use"
+    },
+    "budget_form": {
+      "used": 23,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "cc_fields": {
+      "used": 34,
+      "skipped": 14,
+      "usage_rate": 0.7083333333333334,
+      "status": "moderate_use"
+    },
+    "citizen_contact": {
+      "used": 92,
+      "skipped": 32,
+      "usage_rate": 0.7419354838709677,
+      "status": "moderate_use"
+    },
+    "conditional_approve": {
+      "used": 5,
+      "skipped": 13,
+      "usage_rate": 0.2777777777777778,
+      "status": "low_use"
+    },
+    "cost_view": {
+      "used": 46,
+      "skipped": 7,
+      "usage_rate": 0.8679245283018868,
+      "status": "heavy_use"
+    },
+    "delegate": {
+      "used": 17,
+      "skipped": 17,
+      "usage_rate": 0.5,
+      "status": "moderate_use"
+    },
+    "edit": {
+      "used": 34,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "excel_export": {
+      "used": 2,
+      "skipped": 16,
+      "usage_rate": 0.1111111111111111,
+      "status": "low_use"
+    },
+    "followup_needed": {
+      "used": 5,
+      "skipped": 30,
+      "usage_rate": 0.14285714285714285,
+      "status": "low_use"
+    },
+    "inventory_view": {
+      "used": 53,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "issue_form": {
+      "used": 52,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "issue_type": {
+      "used": 124,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "issues_found": {
+      "used": 14,
+      "skipped": 21,
+      "usage_rate": 0.4,
+      "status": "low_use"
+    },
+    "item_selection": {
+      "used": 55,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "job_reference": {
+      "used": 22,
+      "skipped": 33,
+      "usage_rate": 0.4,
+      "status": "low_use"
+    },
+    "justification": {
+      "used": 23,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "letter_form": {
+      "used": 48,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "location_field": {
+      "used": 124,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "location_proximity": {
+      "used": 47,
+      "skipped": 30,
+      "usage_rate": 0.6103896103896104,
+      "status": "moderate_use"
+    },
+    "material_request": {
+      "used": 55,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "material_used": {
+      "used": 13,
+      "skipped": 40,
+      "usage_rate": 0.24528301886792453,
+      "status": "low_use"
+    },
+    "materials": {
+      "used": 14,
+      "skipped": 21,
+      "usage_rate": 0.4,
+      "status": "low_use"
+    },
+    "navigation": {
+      "used": 53,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "notes": {
+      "used": 132,
+      "skipped": 97,
+      "usage_rate": 0.5764192139737991,
+      "status": "moderate_use"
+    },
+    "partial_approve": {
+      "used": 3,
+      "skipped": 15,
+      "usage_rate": 0.16666666666666666,
+      "status": "low_use"
+    },
+    "photo_before_after": {
+      "used": 14,
+      "skipped": 39,
+      "usage_rate": 0.2641509433962264,
+      "status": "low_use"
+    },
+    "photo_upload": {
+      "used": 80,
+      "skipped": 44,
+      "usage_rate": 0.6451612903225806,
+      "status": "moderate_use"
+    },
+    "photos": {
+      "used": 35,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "priority": {
+      "used": 159,
+      "skipped": 13,
+      "usage_rate": 0.9244186046511628,
+      "status": "heavy_use"
+    },
+    "quality_check": {
+      "used": 9,
+      "skipped": 26,
+      "usage_rate": 0.2571428571428571,
+      "status": "low_use"
+    },
+    "quantity": {
+      "used": 55,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "quotes": {
+      "used": 9,
+      "skipped": 14,
+      "usage_rate": 0.391304347826087,
+      "status": "low_use"
+    },
+    "reassign": {
+      "used": 51,
+      "skipped": 39,
+      "usage_rate": 0.5666666666666667,
+      "status": "moderate_use"
+    },
+    "recipient": {
+      "used": 48,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "reorder_alert": {
+      "used": 37,
+      "skipped": 16,
+      "usage_rate": 0.6981132075471698,
+      "status": "moderate_use"
+    },
+    "report_form": {
+      "used": 35,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "request_clarification": {
+      "used": 5,
+      "skipped": 13,
+      "usage_rate": 0.2777777777777778,
+      "status": "low_use"
+    },
+    "request_form": {
+      "used": 124,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "request_info": {
+      "used": 39,
+      "skipped": 51,
+      "usage_rate": 0.43333333333333335,
+      "status": "low_use"
+    },
+    "return_for_revision": {
+      "used": 13,
+      "skipped": 21,
+      "usage_rate": 0.38235294117647056,
+      "status": "low_use"
+    },
+    "review_details": {
+      "used": 90,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "review_interface": {
+      "used": 52,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "skill_match": {
+      "used": 48,
+      "skipped": 29,
+      "usage_rate": 0.6233766233766234,
+      "status": "moderate_use"
+    },
+    "status": {
+      "used": 35,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "subject": {
+      "used": 48,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "suggest_changes": {
+      "used": 16,
+      "skipped": 18,
+      "usage_rate": 0.47058823529411764,
+      "status": "low_use"
+    },
+    "tags": {
+      "used": 84,
+      "skipped": 40,
+      "usage_rate": 0.6774193548387096,
+      "status": "moderate_use"
+    },
+    "technician_list": {
+      "used": 77,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "templates": {
+      "used": 48,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "time_spent": {
+      "used": 35,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "time_tracking": {
+      "used": 15,
+      "skipped": 38,
+      "usage_rate": 0.2830188679245283,
+      "status": "low_use"
+    },
+    "update_inventory": {
+      "used": 52,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "urgency": {
+      "used": 19,
+      "skipped": 36,
+      "usage_rate": 0.34545454545454546,
+      "status": "low_use"
+    },
+    "work_report": {
+      "used": 53,
+      "skipped": 0,
+      "usage_rate": 1.0,
+      "status": "heavy_use"
+    },
+    "workload_view": {
+      "used": 42,
+      "skipped": 35,
+      "usage_rate": 0.5454545454545454,
+      "status": "moderate_use"
+    }
+  },
+  "friction_log": [],
+  "bypass_log": [
+    {
+      "date": "2026-02-27",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-02-27",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-02-27",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-02-28",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-02-28",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-01",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-02",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "finance_approval",
+      "step": "Finance Review",
+      "agent": "Fatima Al-Ghamdi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-03",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "finance_approval",
+      "step": "Finance Review",
+      "agent": "Fatima Al-Ghamdi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-04",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-05",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-05",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-05",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-05",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-06",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-06",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-07",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-07",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "finance_approval",
+      "step": "Finance Review",
+      "agent": "Fatima Al-Ghamdi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-08",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-09",
+      "workflow": "inventory_movement",
+      "step": "Inventory Check",
+      "agent": "Khalid Al-Shehri",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-10",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-11",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-11",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-11",
+      "workflow": "inventory_movement",
+      "step": "Inventory Check",
+      "agent": "Khalid Al-Shehri",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-12",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-13",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-13",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-14",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-14",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-14",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-15",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-16",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-17",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-18",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-18",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-18",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-18",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-18",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "finance_approval",
+      "step": "Finance Review",
+      "agent": "Fatima Al-Ghamdi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "inventory_movement",
+      "step": "Issue Materials",
+      "agent": "Khalid Al-Shehri",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-19",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-21",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-21",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-22",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-23",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "finance_approval",
+      "step": "Budget Request",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-24",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "finance_approval",
+      "step": "Finance Review",
+      "agent": "Fatima Al-Ghamdi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "correspondence",
+      "step": "Draft Letter",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-25",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-26",
+      "workflow": "maintenance_request",
+      "step": "Create Request",
+      "agent": "Noura Al-Qahtani",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-26",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-26",
+      "workflow": "maintenance_request",
+      "step": "Report Submission",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-26",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-26",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-27",
+      "workflow": "maintenance_request",
+      "step": "Manager Approval",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-28",
+      "workflow": "maintenance_request",
+      "step": "Field Work",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    },
+    {
+      "date": "2026-03-28",
+      "workflow": "maintenance_request",
+      "step": "Technician Assignment",
+      "agent": "Sara Al-Dosari",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-28",
+      "workflow": "correspondence",
+      "step": "Manager Review",
+      "agent": "Fahad Al-Mutairi",
+      "reason": "agent_chose_alternative_process"
+    },
+    {
+      "date": "2026-03-28",
+      "workflow": "inventory_movement",
+      "step": "Request Materials",
+      "agent": "Mohammed",
+      "reason": "agent_not_logged_in"
+    }
+  ],
+  "readiness_summary": {
+    "readiness": "NOT READY",
+    "criteria": {
+      "completion_rate": {
+        "actual": 0.43450479233226835,
+        "target": 0.7,
+        "met": false
+      },
+      "bypass_rate": {
+        "actual": 0.5559105431309904,
+        "target": 0.2,
+        "met": false
+      },
+      "critical_errors": {
+        "actual": 0,
+        "target": 0,
+        "met": true
+      }
+    },
+    "feature_recommendations": {
+      "keep": [
+        {
+          "feature": "accept_task",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "amount",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "approval_decision",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "approval_interface",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "approve",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "assign_task",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "availability_check",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "body",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "budget_available",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "budget_form",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "edit",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "inventory_view",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "issue_form",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "issue_type",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "item_selection",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "justification",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "letter_form",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "location_field",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "material_request",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "navigation",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "photos",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "quantity",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "recipient",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "report_form",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "request_form",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "review_details",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "review_interface",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "status",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "subject",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "technician_list",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "templates",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "time_spent",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "update_inventory",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "work_report",
+          "usage": 1.0,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "batch_approve",
+          "usage": 0.9444444444444444,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "priority",
+          "usage": 0.9244186046511628,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "barcode_scan",
+          "usage": 0.9038461538461539,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "cost_view",
+          "usage": 0.8679245283018868,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "alternative_suggest",
+          "usage": 0.8113207547169812,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "batch_issue",
+          "usage": 0.7884615384615384,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "citizen_contact",
+          "usage": 0.7419354838709677,
+          "reason": "High usage, low friction"
+        },
+        {
+          "feature": "cc_fields",
+          "usage": 0.7083333333333334,
+          "reason": "High usage, low friction"
+        }
+      ],
+      "simplify": [
+        {
+          "feature": "attachments",
+          "usage": 0.6901408450704225,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "auto_assign",
+          "usage": 0.6103896103896104,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "budget_check",
+          "usage": 0.5777777777777777,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "delegate",
+          "usage": 0.5,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "location_proximity",
+          "usage": 0.6103896103896104,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "notes",
+          "usage": 0.5764192139737991,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "photo_upload",
+          "usage": 0.6451612903225806,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "reassign",
+          "usage": 0.5666666666666667,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "reorder_alert",
+          "usage": 0.6981132075471698,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "skill_match",
+          "usage": 0.6233766233766234,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "tags",
+          "usage": 0.6774193548387096,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        },
+        {
+          "feature": "workload_view",
+          "usage": 0.5454545454545454,
+          "friction": 0.0,
+          "reason": "Unclear pattern, needs review"
+        }
+      ],
+      "remove": [
+        {
+          "feature": "excel_export",
+          "usage": 0.1111111111111111,
+          "reason": "Rarely used, not needed"
+        },
+        {
+          "feature": "followup_needed",
+          "usage": 0.14285714285714285,
+          "reason": "Rarely used, not needed"
+        },
+        {
+          "feature": "partial_approve",
+          "usage": 0.16666666666666666,
+          "reason": "Rarely used, not needed"
+        }
+      ],
+      "defer": [
+        {
+          "feature": "material_used",
+          "usage": 0.24528301886792453,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "quality_check",
+          "usage": 0.2571428571428571,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "photo_before_after",
+          "usage": 0.2641509433962264,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "conditional_approve",
+          "usage": 0.2777777777777778,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "request_clarification",
+          "usage": 0.2777777777777778,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "time_tracking",
+          "usage": 0.2830188679245283,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "urgency",
+          "usage": 0.34545454545454546,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "alternative_items",
+          "usage": 0.36363636363636365,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "return_for_revision",
+          "usage": 0.38235294117647056,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "quotes",
+          "usage": 0.391304347826087,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "issues_found",
+          "usage": 0.4,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "job_reference",
+          "usage": 0.4,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "materials",
+          "usage": 0.4,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "request_info",
+          "usage": 0.43333333333333335,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "suggest_changes",
+          "usage": 0.47058823529411764,
+          "reason": "Moderate use, revisit post-pilot"
+        },
+        {
+          "feature": "breakdown",
+          "usage": 0.4782608695652174,
+          "reason": "Moderate use, revisit post-pilot"
+        }
+      ]
+    },
+    "top_friction_points": [],
+    "agent_struggles": [
+      {
+        "role": "Technician",
+        "actions": 143,
+        "bypasses": 71,
+        "bypass_rate": 0.4965034965034965,
+        "concern": "high_bypass"
+      },
+      {
+        "role": "Department Manager",
+        "actions": 147,
+        "bypasses": 55,
+        "bypass_rate": 0.3741496598639456,
+        "concern": "high_bypass"
+      },
+      {
+        "role": "Finance Officer",
+        "actions": 18,
+        "bypasses": 5,
+        "bypass_rate": 0.2777777777777778,
+        "concern": "high_bypass"
+      }
+    ]
+  }
+}
