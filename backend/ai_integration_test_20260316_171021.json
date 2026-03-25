@@ -1,0 +1,610 @@
+{
+  "total": 8,
+  "passed": 8,
+  "failed": 0,
+  "pass_rate": 100.0,
+  "validations": [
+    {
+      "test_id": 1,
+      "test_name": "General Conversation",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "PASS",
+          "details": "Mode: static"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "18ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "71 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 2,
+      "test_name": "Greeting (Arabic)",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "PASS",
+          "details": "Mode: static"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "7ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "71 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 3,
+      "test_name": "System Capabilities",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "WARN",
+          "details": "Got 'none', expected one of ['static', 'conversation']"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "7ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "24 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 4,
+      "test_name": "Help Request",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "WARN",
+          "details": "Got 'none', expected one of ['static', 'conversation']"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "7ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "24 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 5,
+      "test_name": "Project Count Query",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "PASS",
+          "details": "Mode: error"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "9ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "69 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 6,
+      "test_name": "Employee Count Query",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "WARN",
+          "details": "Got 'none', expected one of ['query', 'orchestrator', 'error']"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "7ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "24 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 7,
+      "test_name": "Asset Query",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "WARN",
+          "details": "Got 'none', expected one of ['query', 'orchestrator', 'error']"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "6ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "37 chars"
+        }
+      ]
+    },
+    {
+      "test_id": 8,
+      "test_name": "Spatial Query",
+      "passed": true,
+      "checks": [
+        {
+          "check": "Has 'answer' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'mode' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'confidence' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Has 'metadata' field",
+          "result": "PASS"
+        },
+        {
+          "check": "Mode expected",
+          "result": "WARN",
+          "details": "Got 'none', expected one of ['query', 'orchestrator', 'spatial', 'error']"
+        },
+        {
+          "check": "Response time < 5s",
+          "result": "PASS",
+          "details": "7ms"
+        },
+        {
+          "check": "Answer not empty",
+          "result": "PASS",
+          "details": "24 chars"
+        }
+      ]
+    }
+  ],
+  "results": [
+    {
+      "answer": "مرحباً! 👋 أنا مساعدك الذكي لنظام إدارة المدن. كيف يمكنني مساعدتك اليوم؟",
+      "mode": "static",
+      "confidence": 1.0,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "greeting",
+        "tools_used": [],
+        "processing_time_ms": 1.9,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 1.0,
+        "execution_success": true,
+        "llm_provider": "static",
+        "response_type": "greeting",
+        "requires_execution": false,
+        "static_response": true,
+        "execution_time_ms": 0.03,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 17.695188522338867,
+      "_test_status_code": 200,
+      "_test_description": "Test basic conversation handling",
+      "_test_question": "مرحبا، كيف حالك؟"
+    },
+    {
+      "answer": "مرحباً! 👋 أنا مساعدك الذكي لنظام إدارة المدن. كيف يمكنني مساعدتك اليوم؟",
+      "mode": "static",
+      "confidence": 1.0,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "greeting",
+        "tools_used": [],
+        "processing_time_ms": 0.26,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 1.0,
+        "execution_success": true,
+        "llm_provider": "static",
+        "response_type": "greeting",
+        "requires_execution": false,
+        "static_response": true,
+        "execution_time_ms": 0.02,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 6.744146347045898,
+      "_test_status_code": 200,
+      "_test_description": "Test Arabic greeting",
+      "_test_question": "السلام عليكم"
+    },
+    {
+      "answer": "• response_type: unknown",
+      "mode": "none",
+      "confidence": 0.3,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "unknown",
+        "tools_used": [],
+        "processing_time_ms": 0.43,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.3,
+        "execution_success": true,
+        "llm_provider": "none",
+        "response_type": "unknown",
+        "requires_llm": true,
+        "original_intent": {
+          "intent_type": "unknown",
+          "confidence": 0.3,
+          "entities": {},
+          "suggested_tools": [],
+          "metadata": {
+            "method": "default"
+          }
+        },
+        "execution_time_ms": 0.02,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 6.943225860595703,
+      "_test_status_code": 200,
+      "_test_description": "Test system description",
+      "_test_question": "ما هي قدراتك؟"
+    },
+    {
+      "answer": "• response_type: unknown",
+      "mode": "none",
+      "confidence": 0.3,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "unknown",
+        "tools_used": [],
+        "processing_time_ms": 0.29,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.3,
+        "execution_success": true,
+        "llm_provider": "none",
+        "response_type": "unknown",
+        "requires_llm": true,
+        "original_intent": {
+          "intent_type": "unknown",
+          "confidence": 0.3,
+          "entities": {},
+          "suggested_tools": [],
+          "metadata": {
+            "method": "default"
+          }
+        },
+        "execution_time_ms": 0.02,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 7.311582565307617,
+      "_test_status_code": 200,
+      "_test_description": "Test help information",
+      "_test_question": "ساعدني"
+    },
+    {
+      "answer": "عذراً، لم أتمكن من تنفيذ العملية:\n\nrelation \"projects\" does not exist",
+      "mode": "error",
+      "confidence": 0.95,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "query",
+        "tools_used": [
+          "query_projects"
+        ],
+        "processing_time_ms": 2.75,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.95,
+        "execution_success": false,
+        "llm_provider": "error",
+        "response_type": "query",
+        "target": "projects",
+        "execution_time_ms": 2.51,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 9.130477905273438,
+      "_test_status_code": 200,
+      "_test_description": "Test database query for projects",
+      "_test_question": "كم عدد المشاريع؟"
+    },
+    {
+      "answer": "• response_type: unknown",
+      "mode": "none",
+      "confidence": 0.3,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "unknown",
+        "tools_used": [],
+        "processing_time_ms": 0.39,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.3,
+        "execution_success": true,
+        "llm_provider": "none",
+        "response_type": "unknown",
+        "requires_llm": true,
+        "original_intent": {
+          "intent_type": "unknown",
+          "confidence": 0.3,
+          "entities": {},
+          "suggested_tools": [],
+          "metadata": {
+            "method": "default"
+          }
+        },
+        "execution_time_ms": 0.03,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 7.302284240722656,
+      "_test_status_code": 200,
+      "_test_description": "Test database query for employees",
+      "_test_question": "كم عدد الموظفين؟"
+    },
+    {
+      "answer": "3 أصول في حالة حرجة تتطلب صيانة عاجلة",
+      "mode": "none",
+      "confidence": 0.9,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "query",
+        "tools_used": [
+          "asset_health_status"
+        ],
+        "processing_time_ms": 0.29,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.9,
+        "execution_success": true,
+        "llm_provider": "none",
+        "response_type": "query",
+        "target": "critical_assets"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 6.282567977905273,
+      "_test_status_code": 200,
+      "_test_description": "Test asset health query",
+      "_test_question": "ما هي الأصول الحرجة؟"
+    },
+    {
+      "answer": "• response_type: unknown",
+      "mode": "none",
+      "confidence": 0.3,
+      "metadata": {
+        "user_id": "test_integration_user",
+        "employee_type": "generic",
+        "architecture": "orchestrator_v3",
+        "intent": "unknown",
+        "tools_used": [],
+        "processing_time_ms": 0.29,
+        "actions": [],
+        "map_commands": [],
+        "confidence": 0.3,
+        "execution_success": true,
+        "llm_provider": "none",
+        "response_type": "unknown",
+        "requires_llm": true,
+        "original_intent": {
+          "intent_type": "unknown",
+          "confidence": 0.3,
+          "entities": {},
+          "suggested_tools": [],
+          "metadata": {
+            "method": "default"
+          }
+        },
+        "execution_time_ms": 0.02,
+        "plan_strategy": "single"
+      },
+      "suggestions": [
+        "كم عدد المشاريع؟",
+        "ما هي الأصول الحرجة؟",
+        "أعمال الصيانة العاجلة",
+        "إحصائيات النظام"
+      ],
+      "_test_response_time_ms": 6.9217681884765625,
+      "_test_status_code": 200,
+      "_test_description": "Test spatial/GIS query",
+      "_test_question": "أين تقع المشاريع؟"
+    }
+  ]
+}

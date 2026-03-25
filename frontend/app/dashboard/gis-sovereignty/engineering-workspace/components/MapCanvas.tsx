@@ -197,8 +197,8 @@ export default function MapCanvas({ isMonitoringMode = false }: { isMonitoringMo
       target: mapRef.current,
       layers: [baseLayer, vectorLayer],
       view: new View({
-        center: fromLonLat([13.1913, 32.8872]),
-        zoom: 12
+        center: fromLonLat([17, 27]),
+        zoom: 5
       })
     });
 

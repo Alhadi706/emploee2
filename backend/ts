@@ -1,0 +1,21 @@
+                                               Table "workspace.assets"
+      Column       |            Type             | Collation | Nullable |                   Default                    
+-------------------+-----------------------------+-----------+----------+----------------------------------------------
+ id                | integer                     |           | not null | nextval('workspace.assets_id_seq'::regclass)
+ name              | character varying(255)      |           | not null | 
+ type              | character varying(100)      |           | not null | 
+ condition         | character varying(50)       |           | not null | 
+ latitude          | numeric(10,6)               |           |          | 
+ longitude         | numeric(10,6)               |           |          | 
+ project_id        | integer                     |           |          | 
+ installation_date | date                        |           |          | 
+ last_maintenance  | date                        |           |          | 
+ created_at        | timestamp without time zone |           |          | now()
+Indexes:
+    "assets_pkey" PRIMARY KEY, btree (id)
+Foreign-key constraints:
+    "assets_project_id_fkey" FOREIGN KEY (project_id) REFERENCES workspace.projects(id)
+Referenced by:
+    TABLE "workspace.maintenance_records" CONSTRAINT "maintenance_records_asset_id_fkey" FOREIGN KEY (asset_id) REFERENCES workspace.assets(id)
+    TABLE "workspace.risk_alerts" CONSTRAINT "risk_alerts_asset_id_fkey" FOREIGN KEY (asset_id) REFERENCES workspace.assets(id)
+

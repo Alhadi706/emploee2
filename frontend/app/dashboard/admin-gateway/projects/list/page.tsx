@@ -5,19 +5,22 @@ import { FolderKanban, Plus, Search, ChevronLeft, Calendar, TrendingUp, Users, M
 import Link from 'next/link';
 import { createProjectBoundary } from '@/lib/erpSpatialService';
 import MapLocationPicker from '@/components/MapLocationPicker';
+import { workspaceApi } from '@/store/apiService';
 
 interface Project {
-  id: number;
-  project_name: string;
+  id: string | number;  // Backend يعيد string، لكن Dashboard قد يستخدم number
+  name?: string;  // Backend field
+  project_name?: string;  // Dashboard field  
   description?: string;
   project_code?: string;
   status: string;
-  priority: string;
+  priority?: string;
   start_date?: string;
   end_date?: string;
   deadline?: string;
-  progress_percentage: number;
-  budget_allocated?: number;
+  progress_percentage?: number;
+  budget?: number;  // Backend field
+  budget_allocated?: number;  // Dashboard field
   budget_spent?: number;
   project_manager?: string;
   department?: string;
@@ -54,15 +57,42 @@ export default function ProjectsListPage() {
     fetchProjects();
   }, []);
 
+  useEffect(() => {
+    console.log('🗂️ [DEBUG] تحديث حالة projects:', projects.length, 'مشروع');
+    console.log('🗂️ [DEBUG] محتوى projects:', projects);
+  }, [projects]);
+
+  // Helper: توحيد الحقول بين Backend و Dashboard
+  const normalizeProject = (project: Project) => ({
+    ...project,
+    project_name: project.project_name || project.name || '',
+    budget_allocated: project.budget_allocated || project.budget || 0,
+    priority: project.priority || 'normal',
+    progress_percentage: project.progress_percentage || 0
+  });
+
   const fetchProjects = async () => {
     try {
-      const response = await fetch('/api/v1/projects');
-      if (response.ok) {
-        const data = await response.json();
-        setProjects(data.projects || []);
+      console.log('🔍 [DEBUG] بدء جلب المشاريع...');
+      console.log('🔍 [DEBUG] API URL:', 'http://localhost:7860/api/v1/workspace/projects');
+      
+      const data = await workspaceApi.getProjects();
+      
+      console.log('📦 [DEBUG] Response من Backend:', data);
+      console.log('📊 [DEBUG] نوع البيانات:', Array.isArray(data) ? 'Array' : typeof data);
+      console.log('📊 [DEBUG] عدد المشاريع:', Array.isArray(data) ? data.length : 'N/A');
+      
+      // Backend يرجع مصفوفة مباشرة
+      if (Array.isArray(data)) {
+        setProjects(data);
+        console.log('✅ [DEBUG] تم تحميل', data.length, 'مشروع');
+      } else {
+        console.error('❌ [DEBUG] البيانات ليست مصفوفة:', data);
+        setProjects([]);
       }
     } catch (error) {
-      console.error('Error fetching projects:', error);
+      console.error('❌ [ERROR] خطأ في جلب المشاريع:', error);
+      setProjects([]);
     } finally {
       setLoading(false);
     }
@@ -194,12 +224,18 @@ export default function ProjectsListPage() {
     return diffDays;
   };
 
-  const filteredProjects = projects.filter(project =>
-    project.project_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    project.project_code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    project.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    project.project_manager?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredProjects = projects
+    .map(normalizeProject)
+    .filter(project =>
+      project.project_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      project.project_code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      project.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      project.project_manager?.toLowerCase().includes(searchTerm.toLowerCase())
+    );
+
+  console.log('🎯 [DEBUG] عدد المشاريع الكلي:', projects.length);
+  console.log('🎯 [DEBUG] عدد المشاريع المفلترة:', filteredProjects.length);
+  console.log('🎯 [DEBUG] حالة loading:', loading);
 
   const activeProjects = projects.filter(p => p.status === 'active').length;
   const completedProjects = projects.filter(p => p.status === 'completed').length;

@@ -39,7 +39,7 @@ export default function Sidebar({ className }: { className?: string }) {
         <NavItem href="/" icon={<Home className="w-5 h-5 shrink-0" />} label="الرئيسية" isCollapsed={isCollapsed} active={pathname === '/'} />
         <NavItem href="/dashboard/ai-assistant" icon={<Bot className="w-5 h-5 shrink-0" />} label="المساعد الذكي" isCollapsed={isCollapsed} active={pathname === '/dashboard/ai-assistant'} />
         <NavItem href="/dashboard/gis-sovereignty/engineering-workspace" icon={<Globe2 className="w-5 h-5 shrink-0" />} label="السيادة الجغرافية" isCollapsed={isCollapsed} active={pathname?.includes('/gis-sovereignty')} />
-        <NavItem href="/dashboard/admin-gateway" icon={<Building2 className="w-5 h-5 shrink-0" />} label="النظام الإداري" isCollapsed={isCollapsed} active={pathname?.includes('/admin-gateway')} />
+        <NavItem href="/dashboard/admin-control" icon={<Building2 className="w-5 h-5 shrink-0" />} label="النظام الإداري" isCollapsed={isCollapsed} active={pathname?.includes('/admin-control')} />
       </nav>
       
       <div className="p-4 border-t border-slate-800 mt-auto flex justify-center">

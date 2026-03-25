@@ -12,6 +12,7 @@ This module contains all AI/Chat-related endpoints including:
 Originally extracted from main.py to improve maintainability.
 """
 import os
+import time
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -182,47 +183,136 @@ async def chat_endpoint(query: UserQuery):
 @router.post("/ask", response_model=AskResponse)
 async def ask_endpoint(request: AskRequest):
     """
-    INTELLIGENT AI ASSISTANT ENDPOINT
+    INTELLIGENT AI ASSISTANT ENDPOINT V3.0 (Orchestrated)
     
-    Uses intent detection to route questions to specific data queries.
-    Provides real answers based on actual system data instead of generic responses.
+    NEW: Uses centralized AI Orchestrator for all operations
+    
+    Architecture:
+    1. Question → Intent Detection → Task Planning → Execution → Synthesis
+    2. Unified response format across all tools
+    3. Comprehensive error handling
     
     Flow:
-    Question → Intent Detection → Query Routing → Data-Driven Answer
+        User Request
+        → AI Orchestrator (NEW)
+          → Intent Engine
+          → Task Planner
+          → Execution Engine
+          → Response Synthesis
+        → Unified Response
+    
+    Backward compatible with V2.0 API format.
     """
     try:
-        # Import intelligent query router
-        from intelligent_query_router import route_intelligent_query
-        from db import get_pool
+        # Import AI Orchestrator (NEW - centralized layer)
+        try:
+            from ai_orchestrator import get_orchestrator
+            from db import get_pool
+            from ai_model_router import AIModelRouter
+            
+            ORCHESTRATOR_AVAILABLE = True
+        except ImportError as e:
+            ORCHESTRATOR_AVAILABLE = False
+            logger.warning(f"⚠️ AI Orchestrator not available: {e}, using legacy fallback")
         
-        logger.info(f"🤖 [AI_ROUTER] Question from user {request.user_id}: {request.question[:100]}")
+        logger.info(f"🤖 [AI_ROUTER_V3] Question from user {request.user_id}: {request.question[:100]}")
+        logger.info(f"📊 [AI_ROUTER_V3] Request context: {request.context}")
+        logger.info(f"👤 [AI_ROUTER_V3] Employee type: {request.employee_type}")
         
-        # Route question through intelligent query router
-        pool = get_pool()
-        result = await route_intelligent_query(
-            question=request.question,
-            user_id=request.user_id,
-            db_pool=pool
-        )
+        # NEW: Use AI Orchestrator (centralized coordination)
+        if ORCHESTRATOR_AVAILABLE:
+            logger.info("🎭 [AI_ROUTER_V3] Using AI Orchestrator (NEW)")
+            
+            pool = get_pool()
+            llm_router = AIModelRouter()
+            
+            orchestrator = get_orchestrator(db_pool=pool, llm_router=llm_router)
+            
+            # Process through orchestrator
+            logger.info(f"⚙️ [AI_ROUTER_V3] Processing through orchestrator...")
+            start_time = time.time()
+            result = await orchestrator.process(
+                question=request.question,
+                user_id=request.user_id,
+                context=request.context or {}
+            )
+            processing_time = (time.time() - start_time) * 1000
+            logger.info(f"✅ [AI_ROUTER_V3] Orchestrator completed in {processing_time:.2f}ms")
+            logger.info(f"📤 [AI_ROUTER_V3] Response type: {result.get('metadata', {}).get('response_type')}")
+            logger.info(f"🔧 [AI_ROUTER_V3] Tools used: {result.get('metadata', {}).get('tools_used', [])}")
+            
+            # Map orchestrator response to API response format
+            return {
+                "answer": result.get("response", "عذراً، لم أتمكن من معالجة السؤال"),
+                "mode": result.get("mode", result.get("metadata", {}).get("llm_provider", "orchestrator")),
+                "confidence": result.get("confidence", result.get("metadata", {}).get("confidence", 0.8)),
+                "metadata": {
+                    "user_id": request.user_id,
+                    "employee_type": request.employee_type,
+                    "architecture": "orchestrator_v3",
+                    "intent": result.get("metadata", {}).get("intent"),
+                    "tools_used": result.get("metadata", {}).get("tools_used", []),
+                    "processing_time_ms": result.get("metadata", {}).get("processing_time_ms", 0),
+                    "actions": result.get("actions", []),
+                    "map_commands": result.get("map_commands", []),
+                    "llm_provider": result.get("llm_provider", result.get("metadata", {}).get("llm_provider")),
+                    "mode": result.get("mode", "unknown"),
+                    **result.get("metadata", {})
+                },
+                "suggestions": [
+                    "كم عदد المشاريع؟",
+                    "ما هي الأصول الحرجة؟",
+                    "أعمال الصيانة العاجلة",
+                    "إحصائيات النظام"
+                ]
+            }
         
-        # Format response
-        return {
-            "answer": result.get("answer", "عذراً، لم أتمكن من معالجة السؤال"),
-            "mode": result.get("intent", "intelligent_query"),
-            "confidence": result.get("confidence", 0.7),
-            "metadata": {
-                "user_id": request.user_id,
-                "employee_type": request.employee_type,
-                "intent": result.get("intent", "unknown"),
-                **result.get("metadata", {})
-            },
-            "suggestions": result.get("suggestions", [
-                "كم عدد المشاريع؟",
-                "ما هي الأصول الحرجة؟",
-                "أعمال الصيانة العاجلة",
-                "إحصائيات النظام"
-            ])
-        }
+        # FALLBACK: Legacy routing (backward compatibility)
+        else:
+            logger.info("📋 Using legacy routing (fallback)")
+            try:
+                from llm_intelligent_router import route_with_llm
+                from db import get_pool
+                
+                pool = get_pool()
+                result = await route_with_llm(
+                    question=request.question,
+                    user_id=request.user_id,
+                    db_pool=pool,
+                    context=request.context
+                )
+            except ImportError:
+                from intelligent_query_router import route_intelligent_query
+                from db import get_pool
+                
+                pool = get_pool()
+                result = await route_intelligent_query(
+                    question=request.question,
+                    user_id=request.user_id,
+                    db_pool=pool
+                )
+            
+            # Format legacy response
+            return {
+                "answer": result.get("answer", "عذراً، لم أتمكن من معالجة السؤال"),
+                "mode": result.get("llm_provider", result.get("intent", "legacy")),
+                "confidence": result.get("confidence", 0.7),
+                "metadata": {
+                    "user_id": request.user_id,
+                    "employee_type": request.employee_type,
+                    "architecture": "legacy",
+                    "tool_used": result.get("tool_used"),
+                    "processing_time_ms": result.get("processing_time_ms", 0),
+                    "llm_provider": result.get("llm_provider", "none"),
+                    **result.get("metadata", {})
+                },
+                "suggestions": [
+                    "كم عدد المشاريع؟",
+                    "ما هي الأصول الحرجة؟",
+                    "أعمال الصيانة العاجلة",
+                    "إحصائيات النظام"
+                ]
+            }
         
     except ImportError as e:
         logger.error(f"❌ [AI_ROUTER] Missing dependency: {e}")

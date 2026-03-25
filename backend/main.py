@@ -23,6 +23,11 @@
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 import asyncio
+import os
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # CORE IMPORTS
@@ -107,6 +112,21 @@ app.include_router(workspace_router)
 from routers.intelligence_router import router as intelligence_router
 app.include_router(intelligence_router)
 
+# Mount AI Assistant API (Unified AI interface with Groq/DeepSeek)
+from routers.ai_assistant_api import router as ai_assistant_router
+app.include_router(ai_assistant_router)
+print("✅ AI Assistant API router loaded (Groq + DeepSeek + Spatial Reasoning)")
+
+# Mount Hybrid AI Router (SQL + Groq + DeepSeek Integration)
+from routers.hybrid_ai_router import router as hybrid_ai_router, initialize_hybrid_ai
+app.include_router(hybrid_ai_router)
+print("✅ Hybrid AI Router loaded (SQL Engine + LLM Manager + Report Generator)")
+
+# Mount AI-Map Communication (Real-time AI ↔ Map)
+from ai_map_communication import router as map_comm_router
+app.include_router(map_comm_router)
+print("✅ AI-Map Communication layer loaded")
+
 # Mount AI Tools Router (KMZ upload, PDF generation, etc.)
 from routers.tools_router import router as tools_router
 app.include_router(tools_router)
@@ -119,6 +139,26 @@ app.include_router(files_router)
 from routers.erp_spatial_router import router as erp_spatial_router
 app.include_router(erp_spatial_router)
 print("✅ ERP-GIS Spatial Integration router loaded")
+
+# Mount Employees Router (HR Management)
+from routers.employees_router import router as employees_router
+app.include_router(employees_router)
+print("✅ Employees router loaded")
+
+# Mount Departments Router (HR Management)
+from routers.departments_router import router as departments_router
+app.include_router(departments_router)
+print("✅ Departments router loaded")
+
+# Mount Admin Control Center Router (System Management)
+from routers.admin_control_center_router import router as admin_control_center_router
+app.include_router(admin_control_center_router)
+print("✅ Admin Control Center router loaded")
+
+# Mount GIS Professional Router (Projects → Layers → Features)
+from routers.gis_professional_router import router as gis_professional_router
+app.include_router(gis_professional_router)
+print("✅ GIS Professional API loaded (Layers & Features)")
 
 # Set system state for health check endpoints
 try:
@@ -134,10 +174,102 @@ except Exception as e:
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize system using modular startup components."""
+    """Initialize system - Database, AI engines, and monitoring."""
     
-    # Import modular startup orchestrator and dependencies builder
-    from startup import initialize_system, build_startup_dependencies
+    print("\n" + "="*60)
+    print("🚀 Digital Employees System - Starting Up")
+    print("="*60)
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # DATABASE INITIALIZATION (CRITICAL)
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    if DB_AVAILABLE and init_db:
+        try:
+            print("🗄️  Initializing PostgreSQL database pool...")
+            await init_db()
+            print("  ✓ Database initialized successfully")
+        except Exception as db_err:
+            print(f"  ❌ Database initialization failed: {db_err}")
+    else:
+        print("  ⚠️ Database module not available")
+    
+    # Initialize connection pool for tenant middleware (db_pool module)
+    if POOL_AVAILABLE:
+        try:
+            print("🔗 Initializing connection pool for multi-tenancy...")
+            await db_pool.create_pool()
+            print("  ✓ Connection pool for tenant middleware initialized")
+        except Exception as pool_err:
+            print(f"  ❌ Connection pool initialization failed: {pool_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # MONITORING ENGINE INITIALIZATION
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    if MONITORING_AVAILABLE:
+        try:
+            print("📊 Starting monitoring engine...")
+            monitoring = get_monitoring_engine()
+            monitoring.start_monitoring()
+            print("  ✓ Monitoring engine started")
+        except Exception as mon_err:
+            print(f"  ⚠️ Monitoring startup failed: {mon_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # CHANNELS GATEWAY INITIALIZATION
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    if CHANNELS_GATEWAY_AVAILABLE:
+        try:
+            print("💬 Starting channels gateway...")
+            gateway = get_interaction_gateway()
+            gateway.start_background_tasks()
+            print("  ✓ Channels gateway started")
+        except Exception as gw_err:
+            print(f"  ⚠️ Gateway startup failed: {gw_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # HYBRID AI SYSTEM INITIALIZATION (SQL + Groq + DeepSeek)
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    try:
+        print("🤖 Initializing Hybrid AI System...")
+        success = initialize_hybrid_ai()
+        if success:
+            print("  ✓ Hybrid AI System initialized (LLM Manager + SQL Engine + Report Generator)")
+        else:
+            print("  ⚠️ Hybrid AI System initialization failed")
+    except Exception as ai_err:
+        print(f"  ⚠️ Hybrid AI initialization failed: {ai_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # TELEGRAM BOT MANAGER - AUTO-START BOTS FROM DATABASE
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    try:
+        print("🤖 Loading Telegram bots from database...")
+        from telegram_bot_manager import load_and_start_bots_from_db
+        await load_and_start_bots_from_db()
+        print("  ✓ Telegram bots auto-start complete")
+    except Exception as bot_err:
+        print(f"  ⚠️ Telegram bot auto-start failed: {bot_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # EVENT BUS INITIALIZATION
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    if EVENT_BUS_AVAILABLE:
+        try:
+            print("🚌 Starting event bus...")
+            event_bus = get_event_bus()
+            print("  ✓ Event bus ready")
+        except Exception as bus_err:
+            print(f"  ⚠️ Event bus startup failed: {bus_err}")
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # BACKGROUND TASKS
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     
     # Optional: System notification (Background)
     async def send_system_notification():
@@ -165,20 +297,9 @@ async def startup_event():
     except:
         print("  ⏭️  Report worker not available")
     
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # MODULAR SYSTEM INITIALIZATION
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    
-    # Build startup dependencies from loaded engines
-    startup_deps = build_startup_dependencies(
-        db_pool=db_pool,
-        init_db=init_db,
-        engines=engines,
-        flags=engine_flags
-    )
-    
-    # Execute modular startup orchestration
-    await initialize_system(app, **startup_deps)
+    print("="*60)
+    print("✅ Digital Employees System - Ready")
+    print("="*60 + "\n")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -210,6 +331,14 @@ async def shutdown_event():
             print("  ✓ Channels gateway stopped")
         except Exception as e:
             print(f"  ⚠️ Gateway shutdown error: {e}")
+    
+    # Stop all running bots
+    try:
+        from telegram_bot_manager import shutdown_all_bots
+        await shutdown_all_bots()
+        print("  ✓ All bots shut down")
+    except Exception as e:
+        print(f"  ⚠️ Bot shutdown error: {e}")
     
     # Identity engine cleanup
     if IDENTITY_ENGINE_AVAILABLE:
@@ -254,6 +383,6 @@ if __name__ == "__main__":
     uvicorn.run(
         app,
         host="0.0.0.0",
-        port=8002,
+        port=8001,
         log_level="info"
     )

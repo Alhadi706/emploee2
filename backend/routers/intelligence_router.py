@@ -537,3 +537,289 @@ async def intelligence_health_check():
         "version": "1.0.0",
         "timestamp": datetime.now().isoformat()
     }
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# FRONTEND INTEGRATION ENDPOINTS
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@router.get("/executive-dashboard", response_model=Dict[str, Any])
+async def get_executive_dashboard():
+    """
+    **لوحة التحكم التنفيذية**
+    
+    Executive-level dashboard with high-level KPIs and critical insights.
+    Used by frontend ExecutiveDashboard.tsx component.
+    """
+    
+    try:
+        from db import get_pool
+        db_pool = get_pool()
+        
+        if not db_pool:
+            raise HTTPException(status_code=503, detail="Database not available")
+        
+        orchestrator = get_intelligence_orchestrator(db_pool)
+        
+        # Get aggregated intelligence
+        aggregated = await orchestrator.aggregate_intelligence(focus_area='all')
+        
+        # Calculate KPIs
+        async with db_pool.acquire() as conn:
+            # Total assets
+            total_assets = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.assets"
+            ) or 0
+            
+            # Operational assets
+            operational_assets = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.assets WHERE status = 'operational'"
+            ) or 0
+            
+            # Failed assets
+            failed_assets = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.assets WHERE status = 'failed'"
+            ) or 0
+            
+            # Maintenance assets
+            maintenance_assets = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.assets WHERE status = 'maintenance'"
+            ) or 0
+            
+            # Asset health score (average)
+            avg_health = await conn.fetchval(
+                "SELECT AVG(health_score) FROM workspace.assets WHERE health_score IS NOT NULL"
+            ) or 0.0
+        
+        return {
+            "kpis": {
+                "total_assets": total_assets,
+                "operational_assets": operational_assets,
+                "failed_assets": failed_assets,
+                "maintenance_assets": maintenance_assets,
+                "operational_rate": round((operational_assets / total_assets * 100) if total_assets > 0 else 0, 1),
+                "avg_health_score": round(float(avg_health), 2)
+            },
+            "intelligence": {
+                "critical_alerts": aggregated.critical_count,
+                "high_priority": aggregated.high_count,
+                "medium_priority": aggregated.medium_count,
+                "total_insights": aggregated.total_insights
+            },
+            "top_risks": aggregated.top_risks[:5],
+            "urgent_actions": aggregated.urgent_actions[:5],
+            "degradation_hotspots": aggregated.degradation_hotspots[:3],
+            "summary": aggregated.summary,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Executive dashboard error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Executive dashboard failed: {str(e)}")
+
+
+@router.get("/spatial-analytics", response_model=Dict[str, Any])
+async def get_spatial_analytics():
+    """
+    **التحليلات المكانية**
+    
+    Spatial analytics including geographic distribution, hotspots, and patterns.
+    Used by frontend SpatialAnalytics.tsx component.
+    """
+    
+    try:
+        from db import get_pool
+        db_pool = get_pool()
+        
+        if not db_pool:
+            raise HTTPException(status_code=503, detail="Database not available")
+        
+        async with db_pool.acquire() as conn:
+            # Asset distribution by type
+            asset_distribution = await conn.fetch("""
+                SELECT 
+                    asset_type,
+                    COUNT(*) as count,
+                    COUNT(*) FILTER (WHERE status IN ('Active', 'operational')) as operational,
+                    COUNT(*) FILTER (WHERE status = 'failed') as failed,
+                    AVG(CAST(health_score AS FLOAT)) as avg_health
+                FROM workspace.assets
+                WHERE asset_type IS NOT NULL
+                GROUP BY asset_type
+                ORDER BY count DESC
+            """)
+            
+            # Geographic clusters (simplified - count by type)
+            geographic_clusters = await conn.fetch("""
+                SELECT 
+                    asset_type,
+                    COUNT(*) as asset_count,
+                    COUNT(*) FILTER (WHERE CAST(health_score AS FLOAT) < 50) as degraded_count
+                FROM workspace.assets
+                WHERE asset_type IS NOT NULL
+                GROUP BY asset_type
+                HAVING COUNT(*) >= 3
+            """)
+            
+            # Failed asset locations (simplified without coordinates)
+            failed_locations = await conn.fetch("""
+                SELECT 
+                    id as asset_id,
+                    asset_name,
+                    asset_type,
+                    health_score,
+                    status
+                FROM workspace.assets
+                WHERE status = 'failed'
+                LIMIT 50
+            """)
+        
+        return {
+            "asset_distribution": [
+                {
+                    "type": row['asset_type'],
+                    "total": row['count'],
+                    "operational": row['operational'],
+                    "failed": row['failed'],
+                    "avg_health": round(float(row['avg_health'] or 0), 2)
+                }
+                for row in asset_distribution
+            ],
+            "geographic_clusters": [
+                {
+                    "type": row['asset_type'],
+                    "count": row['asset_count'],
+                    "center": {
+                        "lat": 0.0,  # Simplified - no geometry coordinates
+                        "lng": 0.0
+                    },
+                    "degraded_count": row['degraded_count']
+                }
+                for row in geographic_clusters
+            ],
+            "failed_locations": [
+                {
+                    "asset_id": str(row['asset_id']),
+                    "name": row['asset_name'],
+                    "type": row['asset_type'],
+                    "location": {
+                        "lat": 0.0,  # Simplified
+                        "lng": 0.0
+                    },
+                    "health_score": float(row['health_score'] or 0),
+                    "status": row['status']
+                }
+                for row in failed_locations
+            ],
+            "timestamp": datetime.now().isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Spatial analytics error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Spatial analytics failed: {str(e)}")
+
+
+@router.get("/health-dashboard", response_model=Dict[str, Any])
+async def get_health_dashboard():
+    """
+    **لوحة صحة الأصول**
+    
+    Asset health dashboard with detailed status breakdown.
+    Used by frontend AssetIntelligenceDashboard.tsx component.
+    """
+    
+    try:
+        from db import get_pool
+        db_pool = get_pool()
+        
+        if not db_pool:
+            raise HTTPException(status_code=503, detail="Database not available")
+        
+        orchestrator = get_intelligence_orchestrator(db_pool)
+        
+        # Get intelligence focused on asset health
+        aggregated = await orchestrator.aggregate_intelligence(focus_area='monitoring')
+        
+        async with db_pool.acquire() as conn:
+            # Health score distribution
+            health_distribution = await conn.fetch("""
+                SELECT 
+                    CASE 
+                        WHEN CAST(health_score AS INTEGER) >= 80 THEN 'excellent'
+                        WHEN CAST(health_score AS INTEGER) >= 60 THEN 'good'
+                        WHEN CAST(health_score AS INTEGER) >= 40 THEN 'fair'
+                        WHEN CAST(health_score AS INTEGER) >= 20 THEN 'poor'
+                        ELSE 'critical'
+                    END as health_category,
+                    COUNT(*) as count
+                FROM workspace.assets
+                WHERE health_score IS NOT NULL
+                GROUP BY health_category
+            """)
+            
+            # Status breakdown
+            status_breakdown = await conn.fetch("""
+                SELECT 
+                    status,
+                    COUNT(*) as count,
+                    AVG(health_score) as avg_health
+                FROM workspace.assets
+                GROUP BY status
+            """)
+            
+            # Recent degradation trends
+            degradation_trends = await conn.fetch("""
+                SELECT 
+                    t.asset_id,
+                    a.asset_name,
+                    a.asset_type,
+                    t.analysis_type as trend_type,
+                    t.confidence_score as confidence
+                FROM workspace.asset_temporal_analysis t
+                LEFT JOIN workspace.assets a ON t.asset_id = a.id
+                WHERE t.analysis_type IN ('degrading', 'declining')
+                  AND t.confidence_score > 70
+                ORDER BY t.confidence_score DESC
+                LIMIT 20
+            """)
+        
+        return {
+            "health_distribution": [
+                {
+                    "category": row['health_category'],
+                    "count": row['count']
+                }
+                for row in health_distribution
+            ],
+            "status_breakdown": [
+                {
+                    "status": row['status'],
+                    "count": row['count'],
+                    "avg_health": round(float(row['avg_health'] or 0), 2)
+                }
+                for row in status_breakdown
+            ],
+            "degradation_trends": [
+                {
+                    "asset_id": str(row['asset_id']),
+                    "asset_name": row['asset_name'] or "Unknown",
+                    "asset_type": row['asset_type'] or "Unknown",
+                    "trend": row['trend_type'],
+                    "severity": "high" if row['confidence'] > 85 else "medium",
+                    "confidence": round(float(row['confidence']) / 100, 2)
+                }
+                for row in degradation_trends
+            ],
+            "intelligence_summary": {
+                "critical_assets": aggregated.critical_count,
+                "high_risk_assets": aggregated.high_count,
+                "total_insights": aggregated.total_insights
+            },
+            "top_issues": aggregated.top_risks[:10],
+            "recommended_actions": aggregated.urgent_actions[:10],
+            "timestamp": datetime.now().isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Health dashboard error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Health dashboard failed: {str(e)}")

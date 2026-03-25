@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { PieChart, Plus, DollarSign, Building2, Layers } from 'lucide-react';
 import Link from 'next/link';
+import { formatCurrency } from '@/lib/currency';
 
 interface BudgetAllocation {
   id: number;
@@ -79,13 +80,7 @@ export default function BudgetAllocationsPage() {
   const totalAvailable = allocations.reduce((sum, a) => sum + (a.available_amount || 0), 0);
   const selectedBudgetData = budgets.find(b => b.id === selectedBudget);
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('ar-SA', {
-      style: 'currency',
-      currency: 'SAR',
-      minimumFractionDigits: 2
-    }).format(amount);
-  };
+  // formatCurrency now imported from @/lib/currency
 
   const getStatusColor = (status: string) => {
     switch (status) {

@@ -52,7 +52,7 @@ _query_latencies = deque(maxlen=100)  # Track last 100 queries
 # Pool configuration from environment
 DB_CONFIG = {
     'host': os.getenv('DB_HOST', 'localhost'),
-    'port': int(os.getenv('DB_PORT', '5432')),
+    'port': int(os.getenv('DB_PORT', '5433')),
     'database': os.getenv('DB_NAME', 'digital_employees'),
     'user': os.getenv('DB_USER', 'digital'),
     'password': os.getenv('DB_PASSWORD', 'DigitalPass2026!'),

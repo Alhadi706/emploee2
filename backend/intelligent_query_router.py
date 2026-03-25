@@ -1,20 +1,40 @@
 """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🎯 INTELLIGENT INTENT DETECTOR & QUERY ROUTER
+🎯 INTELLIGENT INTENT DETECTOR & QUERY ROUTER V2.0
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Purpose: Detect user intent from natural language questions and route
-         to appropriate backend analytics engines.
+Purpose: Detect user intent from natural language questions using LLM reasoning
+         and route to appropriate backend analytics engines.
 
-Replaces generic responses with specific data-driven answers.
+Upgrade V2.0:
+- LLM-powered intent detection (Grok/OpenAI)
+- Tool orchestration with function calling
+- Natural language answer generation
+- Conversational context awareness
+- Reasoning delay for natural interaction
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
 import re
+import asyncio
+import time
 from typing import Dict, List, Optional, Tuple
 from enum import Enum
 import asyncpg
+import logging
+from datetime import datetime
+
+# Import LLMClient
+try:
+    from llm_grok_client import get_llm_client, AVAILABLE_TOOLS
+    LLM_AVAILABLE = True
+except ImportError:
+    LLM_AVAILABLE = False
+    logging.warning("⚠️ LLM client not available, using fallback")
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 class QueryIntent(str, Enum):

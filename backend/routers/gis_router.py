@@ -24,10 +24,13 @@ import pandas as pd
 import io
 import os
 import json
+import logging
 from datetime import datetime
 from pyproj import Transformer
 from shapely.geometry import Point, shape, Polygon
 from queue import Queue
+
+logger = logging.getLogger(__name__)
 
 # Import spatial processing
 from spatial_engine import process_spatial_file
@@ -1544,6 +1547,100 @@ async def list_gis_datasets(user_id: str = Query(None), limit: int = Query(50)):
             "success": False,
             "error": str(e),
             "datasets": []
+        }
+
+
+@router.get("/datasets/{dataset_id}/features")
+async def get_dataset_features(dataset_id: int):
+    """
+    Get all features (GeoJSON) for a specific dataset
+    
+    Returns features from gis_core.asset_features joined with assets
+    """
+    if not GIS_CORE_ENABLED:
+        return {
+            "success": False,
+            "error": "GIS Core is not enabled",
+            "geojson": None
+        }
+    
+    try:
+        pool = get_pool()
+        
+        async with pool.acquire() as conn:
+            # Get dataset info
+            dataset = await conn.fetchrow("""
+                SELECT id, dataset_name, feature_count
+                FROM gis_core.datasets
+                WHERE id = $1 AND status = 'active'
+            """, dataset_id)
+            
+            if not dataset:
+                raise HTTPException(status_code=404, detail="Dataset not found")
+            
+            # Get asset for this dataset
+            asset = await conn.fetchrow("""
+                SELECT id FROM gis_core.assets
+                WHERE dataset_id = $1
+                LIMIT 1
+            """, dataset_id)
+            
+            if not asset:
+                return {
+                    "success": True,
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": []
+                    },
+                    "dataset_name": dataset['dataset_name'],
+                    "feature_count": 0
+                }
+            
+            # Get all features for this asset
+            features_rows = await conn.fetch("""
+                SELECT 
+                    ST_AsGeoJSON(geometry)::jsonb AS geometry_geojson,
+                    properties
+                FROM gis_core.asset_features
+                WHERE asset_id = $1
+                ORDER BY feature_index
+            """, asset['id'])
+            
+            # Build GeoJSON FeatureCollection
+            features = []
+            for row in features_rows:
+                geometry_geojson = row['geometry_geojson']
+                properties = row['properties'] if isinstance(row['properties'], dict) else {}
+                
+                feature = {
+                    "type": "Feature",
+                    "geometry": geometry_geojson,
+                    "properties": properties
+                }
+                features.append(feature)
+            
+            geojson = {
+                "type": "FeatureCollection",
+                "features": features
+            }
+            
+            logger.info(f"✅ Retrieved {len(features)} features from dataset {dataset_id}")
+            
+            return {
+                "success": True,
+                "geojson": geojson,
+                "dataset_name": dataset['dataset_name'],
+                "feature_count": len(features)
+            }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"❌ Failed to get dataset features: {e}")
+        return {
+            "success": False,
+            "error": str(e),
+            "geojson": None
         }
 
 

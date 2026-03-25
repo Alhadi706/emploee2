@@ -1,0 +1,13 @@
+         table_name         
+----------------------------
+ correspondence_attachments
+ correspondence_comments
+ correspondence_routing
+ departments
+ incoming_letters
+ internal_memos
+ organizational_units
+ outgoing_letters
+ sections
+(9 rows)
+

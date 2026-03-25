@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { DollarSign, Search, TrendingDown, TrendingUp, ChevronLeft, Calendar, Plus, X } from 'lucide-react';
 import Link from 'next/link';
+import { formatCurrency } from '@/lib/currency';
 
 interface AssetValuation {
   id: number;
@@ -165,13 +166,7 @@ export default function AssetValuationsPage() {
     }
   };
 
-  const formatCurrency = (value: number) => {
-    return new Intl.NumberFormat('ar-SA', {
-      style: 'currency',
-      currency: 'SAR',
-      minimumFractionDigits: 0
-    }).format(value);
-  };
+  // formatCurrency now imported from @/lib/currency
 
   const filteredValuations = valuations.filter(val =>
     val.asset_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||

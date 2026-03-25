@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://digital:DigitalPass2026!@localhost:5433/asset_intelligence"
+    "postgresql://digital:DigitalPass2026!@localhost:5433/digital_employees"
 )
 
 # Global connection pool

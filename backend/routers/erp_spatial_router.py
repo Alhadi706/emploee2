@@ -745,64 +745,84 @@ async def get_command_center_unified():
     try:
         cur = conn.cursor()
         
-        # Get all assets
+        # Get all assets (FIXED: id instead of asset_id)
         cur.execute("""
             SELECT 
                 'asset' as layer_type,
-                asset_id as feature_id,
-                asset_name as name,
-                asset_type as type,
-                status,
-                health_score,
-                ST_AsGeoJSON(geometry) as geom_json
+                id as feature_id,
+                name as name,
+                type as type,
+                condition as status,
+                100 as health_score,
+                latitude,
+                longitude
             FROM workspace.assets
-            WHERE geometry IS NOT NULL
+            WHERE latitude IS NOT NULL AND longitude IS NOT NULL
         """)
         assets = cur.fetchall()
         
-        # Get active work orders
-        cur.execute("""
-            SELECT 
-                'work_order' as layer_type,
-                wo.work_order_id as feature_id,
-                a.asset_name as name,
-                wo.work_order_type as type,
-                wo.status,
-                wo.priority,
-                ST_AsGeoJSON(wo.geometry) as geom_json
-            FROM workspace.work_orders_spatial wo
-            JOIN workspace.assets a ON wo.asset_id = a.asset_id
-            WHERE wo.geometry IS NOT NULL AND wo.status != 'completed'
-        """)
-        work_orders = cur.fetchall()
+        # Get active work orders (DISABLED - table doesn't exist yet)
+        work_orders = []
+        # cur.execute("""
+        #     SELECT 
+        #         'work_order' as layer_type,
+        #         wo.work_order_id as feature_id,
+        #         a.asset_name as name,
+        #         wo.work_order_type as type,
+        #         wo.status,
+        #         wo.priority,
+        #         ST_AsGeoJSON(wo.geometry) as geom_json
+        #     FROM workspace.work_orders_spatial wo
+        #     JOIN workspace.assets a ON wo.asset_id = a.asset_id
+        #     WHERE wo.geometry IS NOT NULL AND wo.status != 'completed'
+        # """)
+        # work_orders = cur.fetchall()
         
-        # Get unresolved events
-        cur.execute("""
-            SELECT 
-                'event' as layer_type,
-                event_id as feature_id,
-                event_type as name,
-                severity as type,
-                'active' as status,
-                ST_AsGeoJSON(geometry) as geom_json
-            FROM workspace.asset_events
-            WHERE geometry IS NOT NULL AND resolved = FALSE
-        """)
-        events = cur.fetchall()
+        # Get unresolved events (DISABLED - table doesn't exist yet)
+        events = []
+        # cur.execute("""
+        #     SELECT 
+        #         'event' as layer_type,
+        #         event_id as feature_id,
+        #         event_type as name,
+        #         severity as type,
+        #         'active' as status,
+        #         ST_AsGeoJSON(geometry) as geom_json
+        #     FROM workspace.asset_events
+        #     WHERE geometry IS NOT NULL AND resolved = FALSE
+        # """)
+        # events = cur.fetchall()
         
-        # Get project boundaries
+        # Get project boundaries (if exist) - DISABLED for now
+        projects_boundaries = []
+        # cur.execute("""
+        #     SELECT 
+        #         'project' as layer_type,
+        #         project_id as feature_id,
+        #         project_name as name,
+        #         boundary_type as type,
+        #         'active' as status,
+        #         ST_AsGeoJSON(geometry) as geom_json
+        #     FROM workspace.project_boundaries
+        #     WHERE geometry IS NOT NULL
+        # """)
+        # projects_boundaries = cur.fetchall()
+        
+        # Also get projects with coordinates (NEW - from workspace.projects)
         cur.execute("""
             SELECT 
                 'project' as layer_type,
-                project_id as feature_id,
-                project_name as name,
-                boundary_type as type,
-                'active' as status,
-                ST_AsGeoJSON(geometry) as geom_json
-            FROM workspace.project_boundaries
-            WHERE geometry IS NOT NULL
+                id as feature_id,
+                name as name,
+                status,
+                budget,
+                location_name,
+                latitude,
+                longitude
+            FROM workspace.projects
+            WHERE latitude IS NOT NULL AND longitude IS NOT NULL
         """)
-        projects = cur.fetchall()
+        projects_direct = cur.fetchall()
         
         # Combine all features
         features = []
@@ -812,7 +832,10 @@ async def get_command_center_unified():
             features.append({
                 "type": "Feature",
                 "id": f"asset-{asset['feature_id']}",
-                "geometry": json.loads(asset['geom_json']),
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [float(asset['longitude']), float(asset['latitude'])]
+                },
                 "properties": {
                     "layer": "assets",
                     "id": asset['feature_id'],
@@ -855,10 +878,10 @@ async def get_command_center_unified():
                 }
             })
         
-        for proj in projects:
+        for proj in projects_boundaries:
             features.append({
                 "type": "Feature",
-                "id": f"project-{proj['feature_id']}",
+                "id": f"project-boundary-{proj['feature_id']}",
                 "geometry": json.loads(proj['geom_json']),
                 "properties": {
                     "layer": "projects",
@@ -870,6 +893,26 @@ async def get_command_center_unified():
                 }
             })
         
+        # Add projects with direct coordinates (NEW)
+        for proj in projects_direct:
+            features.append({
+                "type": "Feature",
+                "id": f"project-{proj['feature_id']}",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [float(proj['longitude']), float(proj['latitude'])]
+                },
+                "properties": {
+                    "layer": "projects",
+                    "id": proj['feature_id'],
+                    "name": proj['name'],
+                    "status": proj['status'],
+                    "budget": float(proj['budget']) if proj['budget'] else 0,
+                    "location_name": proj['location_name'],
+                    "marker_color": "#3b82f6" if proj['status'] == 'active' else "#6b7280"
+                }
+            })
+        
         return {
             "type": "FeatureCollection",
             "features": features,
@@ -878,7 +921,9 @@ async def get_command_center_unified():
                 "assets": len(assets),
                 "work_orders": len(work_orders),
                 "events": len(events),
-                "projects": len(projects)
+                "projects": len(projects_boundaries) + len(projects_direct),
+                "projects_boundaries": len(projects_boundaries),
+                "projects_coordinates": len(projects_direct)
             }
         }
         

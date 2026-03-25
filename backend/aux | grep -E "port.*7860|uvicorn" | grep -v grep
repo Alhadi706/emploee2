@@ -1,0 +1,36 @@
+                                                 Table "admin_core.departments"
+        Column        |            Type             | Collation | Nullable |                      Default                       
+----------------------+-----------------------------+-----------+----------+----------------------------------------------------
+ id                   | integer                     |           | not null | nextval('admin_core.departments_id_seq'::regclass)
+ department_code      | character varying(50)       |           | not null | 
+ department_name      | character varying(200)      |           | not null | 
+ department_name_ar   | character varying(200)      |           |          | 
+ parent_department_id | integer                     |           |          | 
+ description          | text                        |           |          | 
+ head_employee_id     | integer                     |           |          | 
+ is_active            | boolean                     |           |          | true
+ created_at           | timestamp without time zone |           |          | CURRENT_TIMESTAMP
+ created_by           | character varying(100)      |           |          | 
+ updated_at           | timestamp without time zone |           |          | CURRENT_TIMESTAMP
+ updated_by           | character varying(100)      |           |          | 
+Indexes:
+    "departments_pkey" PRIMARY KEY, btree (id)
+    "departments_department_code_key" UNIQUE CONSTRAINT, btree (department_code)
+    "idx_departments_active" btree (is_active)
+    "idx_departments_code" btree (department_code)
+    "idx_departments_head" btree (head_employee_id)
+    "idx_departments_parent" btree (parent_department_id)
+Foreign-key constraints:
+    "departments_parent_department_id_fkey" FOREIGN KEY (parent_department_id) REFERENCES admin_core.departments(id)
+Referenced by:
+    TABLE "admin_core.correspondence_routing" CONSTRAINT "correspondence_routing_from_department_id_fkey" FOREIGN KEY (from_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.correspondence_routing" CONSTRAINT "correspondence_routing_to_department_id_fkey" FOREIGN KEY (to_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.departments" CONSTRAINT "departments_parent_department_id_fkey" FOREIGN KEY (parent_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.employee_departments" CONSTRAINT "employee_departments_department_id_fkey" FOREIGN KEY (department_id) REFERENCES admin_core.departments(id) ON DELETE CASCADE
+    TABLE "admin_core.incoming_letters" CONSTRAINT "incoming_letters_recipient_department_id_fkey" FOREIGN KEY (recipient_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.internal_memos" CONSTRAINT "internal_memos_recipient_department_id_fkey" FOREIGN KEY (recipient_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.internal_memos" CONSTRAINT "internal_memos_sender_department_id_fkey" FOREIGN KEY (sender_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.organizational_units" CONSTRAINT "organizational_units_department_id_fkey" FOREIGN KEY (department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.outgoing_letters" CONSTRAINT "outgoing_letters_sender_department_id_fkey" FOREIGN KEY (sender_department_id) REFERENCES admin_core.departments(id)
+    TABLE "admin_core.sections" CONSTRAINT "sections_department_id_fkey" FOREIGN KEY (department_id) REFERENCES admin_core.departments(id) ON DELETE CASCADE
+

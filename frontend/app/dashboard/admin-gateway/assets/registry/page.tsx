@@ -6,6 +6,7 @@ import Link from 'next/link';
 import AssetMapPanel from '@/components/AssetMapPanel';
 import MapLocationPicker from '@/components/MapLocationPicker';
 import { useMapNavigation, useAssetSpatial } from '@/hooks/useErpSpatial';
+import { formatCurrency } from '@/lib/currency';
 
 interface Asset {
   id: number;
@@ -160,13 +161,7 @@ export default function AssetRegistryPage() {
     }
   };
 
-  const formatCurrency = (value: number) => {
-    return new Intl.NumberFormat('ar-SA', {
-      style: 'currency',
-      currency: 'SAR',
-      minimumFractionDigits: 0
-    }).format(value);
-  };
+  // formatCurrency now imported from @/lib/currency
 
   const filteredAssets = assets.filter(asset =>
     asset.asset_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||

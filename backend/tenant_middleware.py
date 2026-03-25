@@ -9,6 +9,7 @@ Created: March 5, 2026
 """
 
 import time
+import logging
 from typing import Optional, Callable
 from fastapi import Request, Response, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -17,6 +18,8 @@ import asyncpg
 import json
 from datetime import datetime
 import re
+
+logger = logging.getLogger(__name__)
 
 # ============================================================
 # TENANT CONTEXT
@@ -104,6 +107,11 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
             "/api/v1/maintenance",  # Maintenance module (ERP)
             "/api/v1/auth/login",
             "/api/v1/auth/logout",
+            "/ask",  # AI Assistant endpoint (public access)
+            "/chat",  # Legacy AI chat endpoint (backward compatibility)
+            "/api/ai",  # All AI endpoints (public access for assistant)
+            "/gis",  # GIS endpoints (spatial data access)
+            "/admin-control",  # Admin Control Center (system-level admin) - NO /api prefix
         ]
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:

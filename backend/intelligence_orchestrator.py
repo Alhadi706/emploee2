@@ -183,12 +183,12 @@ class IntelligenceOrchestrator:
                         'analysis_type': row['analysis_type'],
                         'pattern': row['detected_pattern'],
                         'confidence': float(row['confidence_score']),
-                        'first_detected': row['first_detected'].isoformat(),
-                        'last_updated': row['last_updated'].isoformat()
+                        'first_detected': row['first_detected'].isoformat() if row['first_detected'] else None,
+                        'last_updated': row['last_updated'].isoformat() if row['last_updated'] else None
                     },
                     recommended_action=self._get_degradation_action(row['analysis_type']),
                     confidence_score=float(row['confidence_score']),
-                    detected_at=row['last_updated']
+                    detected_at=row['last_updated'] or datetime.now()
                 ))
             
             return insights

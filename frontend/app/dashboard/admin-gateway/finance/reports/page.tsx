@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart3, AlertTriangle, TrendingUp, FileText, Download } from 'lucide-react';
 import Link from 'next/link';
+import { formatCurrency } from '@/lib/currency';
 
 interface OverspendingAlert {
   budget_id: number;
@@ -157,13 +158,7 @@ export default function FinancialReportsPage() {
   const warningAlerts = overspendingAlerts.filter(a => a.consumption_rate >= 90 && a.consumption_rate < 100);
   const watchAlerts = overspendingAlerts.filter(a => a.consumption_rate >= 70 && a.consumption_rate < 90);
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('ar-SA', {
-      style: 'currency',
-      currency: 'SAR',
-      minimumFractionDigits: 2
-    }).format(amount);
-  };
+  // formatCurrency now imported from lib/currency
 
   const getSeverityColor = (consumptionRate: number) => {
     if (consumptionRate >= 100) return 'text-rose-400 bg-rose-500/10 border-rose-500/50';

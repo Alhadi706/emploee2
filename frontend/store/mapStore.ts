@@ -13,10 +13,10 @@ interface MapState {
 }
 
 export const useMapStore = create<MapState>((set) => ({
-  zoom: 13,
-  center: [13.1913, 32.8872],
+  zoom: 5,
+  center: [17, 27],
   projection: 'EPSG:3857',
-  baseMap: 'dark',
+  baseMap: 'satellite',
   setZoom: (zoom) => set({ zoom }),
   setCenter: (center) => set({ center }),
   setBaseMap: (baseMap) => set({ baseMap })

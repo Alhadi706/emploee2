@@ -332,6 +332,140 @@ async def debug_user_context(user_id: str):
         }
 
 
+@router.get("/debug/db-check")
+async def debug_db_check():
+    """
+    🔍 DEBUG ENDPOINT: Database & Schema Check
+    
+    Verifies data accessibility across different schemas.
+    Compares workspace schema (used by AI) vs other schemas (used by dashboards).
+    
+    Returns:
+    - Database connection info
+    - Schema existence
+    - Table counts from workspace schema
+    - Table counts from finance_core/operations_core schemas
+    - Tenant information
+    """
+    try:
+        from db import get_pool
+        import os
+        
+        pool = await get_pool()
+        
+        results = {
+            "timestamp": datetime.now().isoformat(),
+            "database": {
+                "url": os.getenv("DATABASE_URL", "Not set")[:50] + "...",
+                "db_name": "digital_employees",
+                "connected": True
+            },
+            "schemas": {},
+            "workspace_schema": {},
+            "dashboard_schemas": {},
+            "comparison": {},
+            "issue_detected": False,
+            "recommendations": []
+        }
+        
+        async with pool.acquire() as conn:
+            # Check workspace schema (used by AI)
+            workspace_projects = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.projects"
+            ) or 0
+            workspace_employees = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.employees"
+            ) or 0
+            workspace_assets = await conn.fetchval(
+                "SELECT COUNT(*) FROM workspace.assets"
+            ) or 0
+            
+            results["workspace_schema"] = {
+                "name": "workspace",
+                "used_by": "AI Assistant",
+                "projects_count": workspace_projects,
+                "employees_count": workspace_employees,
+                "assets_count": workspace_assets,
+                "total": workspace_projects + workspace_employees + workspace_assets
+            }
+            
+            # Check operations_core schema (used by dashboards)
+            try:
+                operations_assets = await conn.fetchval(
+                    "SELECT COUNT(*) FROM operations_core.assets"
+                ) or 0
+                operations_work_orders = await conn.fetchval(
+                    "SELECT COUNT(*) FROM operations_core.work_orders"
+                ) or 0
+            except:
+                operations_assets = 0
+                operations_work_orders = 0
+            
+            # Check finance_core schema (used by dashboards)
+            try:
+                finance_budgets = await conn.fetchval(
+                    "SELECT COUNT(*) FROM finance_core.budgets"
+                ) or 0
+                finance_expenses = await conn.fetchval(
+                    "SELECT COUNT(*) FROM finance_core.expenses"
+                ) or 0
+            except:
+                finance_budgets = 0
+                finance_expenses = 0
+            
+            results["dashboard_schemas"] = {
+                "operations_core": {
+                    "assets_count": operations_assets,
+                    "work_orders_count": operations_work_orders
+                },
+                "finance_core": {
+                    "budgets_count": finance_budgets,
+                    "expenses_count": finance_expenses
+                }
+            }
+            
+            # Detect issues
+            if workspace_projects > 0 and operations_assets == 0:
+                results["issue_detected"] = True
+                results["recommendations"].append(
+                    "❌ ISSUE: AI can see data in workspace.projects but dashboards use operations_core.assets (empty)"
+                )
+            
+            if workspace_assets > 0 and operations_assets == 0:
+                results["issue_detected"] = True
+                results["recommendations"].append(
+                    "❌ ISSUE: workspace.assets has data but operations_core.assets is empty"
+                )
+            
+            if workspace_employees > 0:
+                results["recommendations"].append(
+                    "✅ workspace.employees has data - ensure dashboard uses this schema"
+                )
+            
+            # Comparison
+            results["comparison"] = {
+                "ai_sees_projects": workspace_projects,
+                "ai_sees_assets": workspace_assets,
+                "ai_sees_employees": workspace_employees,
+                "dashboard_sees_assets": operations_assets,
+                "dashboard_sees_budgets": finance_budgets,
+                "data_mismatch": workspace_assets > 0 and operations_assets == 0
+            }
+            
+            if not results["issue_detected"]:
+                results["recommendations"].append("✅ All schemas aligned!")
+        
+        return results
+        
+    except Exception as e:
+        import traceback
+        return {
+            "error": str(e),
+            "traceback": traceback.format_exc(),
+            "connected": False
+        }
+
+
 @router.get("/api/debug/system-snapshot")
 async def system_snapshot():
     """

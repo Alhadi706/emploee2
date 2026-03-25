@@ -1,4 +1,4 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:7860';
 
 export const workspaceApi = {
     getProjects: async () => await fetch(`${API_BASE}/api/v1/workspace/projects`, { headers: { 'X-Tenant-ID': 'demo_tenant', 'X-Tenant-Code': 'demo_tenant' } }).then(r => r.json()),
