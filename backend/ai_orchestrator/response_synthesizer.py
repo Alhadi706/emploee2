@@ -223,6 +223,11 @@ class ResponseSynthesizer:
         conversation_summary = ""
         if context.get("conversation_context"):
             conversation_summary = context["conversation_context"].get_context_summary()
+
+        # Add workspace context if available (injected from frontend)
+        workspace_context_line = ""
+        if context.get("workspace_context"):
+            workspace_context_line = f"\n\nسياق مساحة العمل الحالية:\n{context['workspace_context']}"
         
         # Check if detailed response is requested (e.g., from Telegram bot)
         is_detailed = context.get("detailed_response", False)
@@ -287,7 +292,7 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         prompt = f"""أنت مساعد ذكي لنظام إدارة المدن والبنية التحتية.
 
 سأل المستخدم:
-{user_query}
+{user_query}{workspace_context_line}
 
 البيانات الفعلية من قاعدة البيانات:
 ```json

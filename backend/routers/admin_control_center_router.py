@@ -1017,24 +1017,44 @@ class ProjectCreate(BaseModel):
     code: str
     status: str = "ACTIVE"
     primary_admin_user_id: str
+    description: Optional[str] = None
+    budget: Optional[float] = None
+    organization: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_name: Optional[str] = None
+
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = None
     code: Optional[str] = None
     status: Optional[str] = None
     primary_admin_user_id: Optional[str] = None
+    description: Optional[str] = None
+    budget: Optional[float] = None
+    organization: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_name: Optional[str] = None
 
 @router.get("/projects")
 async def get_projects(request: dict = None):
     """
-    Get all projects. Restricted to SUPER ADMIN.
+    جلب كل المشاريع من workspace.projects (المصدر الوحيد)
     """
-    # For now, simplistic role check simulation
-    # In a real app we'd verify the token or session.
-    tenant_id = "demo_tenant"
     conn = await get_db_connection()
     try:
-        rows = await conn.fetch("SELECT * FROM admin_core.projects ORDER BY created_at DESC")
+        rows = await conn.fetch("""
+            SELECT id, name, code, description, status, budget, organization,
+                   start_date, end_date, latitude, longitude, location_name,
+                   primary_admin_user_id, created_at
+            FROM workspace.projects
+            ORDER BY id DESC
+        """)
         return {"success": True, "projects": [dict(r) for r in rows]}
     except Exception as e:
         logger.error(f"Failed to fetch projects: {str(e)}")
@@ -1044,18 +1064,21 @@ async def get_projects(request: dict = None):
 
 @router.post("/projects")
 async def create_project(project: ProjectCreate, x_user_role: str = Header(default="super_admin")):
-    if x_user_role.lower() != "super_admin":
-        raise HTTPException(status_code=403, detail="Unauthorized")
     """
-    Create a new project. Super Admin Only.
+    إنشاء مشروع جديد في workspace.projects (المصدر الوحيد)
     """
     conn = await get_db_connection()
     try:
         row = await conn.fetchrow('''
-            INSERT INTO admin_core.projects (name, code, status, primary_admin_user_id)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO workspace.projects
+                (name, code, status, primary_admin_user_id, description, budget,
+                 organization, start_date, end_date, latitude, longitude, location_name)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             RETURNING *
-        ''', project.name, project.code, project.status, project.primary_admin_user_id)
+        ''', project.name, project.code, project.status, project.primary_admin_user_id,
+            project.description, project.budget, project.organization,
+            project.start_date, project.end_date,
+            project.latitude, project.longitude, project.location_name)
         return {"success": True, "project": dict(row)}
     except asyncpg.exceptions.UniqueViolationError:
         raise HTTPException(status_code=400, detail="Project code already exists")
@@ -1067,38 +1090,36 @@ async def create_project(project: ProjectCreate, x_user_role: str = Header(defau
 
 @router.put("/projects/{project_id}")
 async def update_project(project_id: int, project: ProjectUpdate, x_user_role: str = Header(default="super_admin")):
-    if x_user_role.lower() != "super_admin":
-        raise HTTPException(status_code=403, detail="Unauthorized")
     """
-    Update project. Super Admin Only.
+    تحديث مشروع في workspace.projects
     """
     conn = await get_db_connection()
     try:
         # Build dynamic update query
         update_fields = []
         params = []
-        if project.name is not None:
-            update_fields.append(f"name = ${len(params) + 1}")
-            params.append(project.name)
-        if project.code is not None:
-            update_fields.append(f"code = ${len(params) + 1}")
-            params.append(project.code)
-        if project.status is not None:
-            update_fields.append(f"status = ${len(params) + 1}")
-            params.append(project.status)
-        if project.primary_admin_user_id is not None:
-            update_fields.append(f"primary_admin_user_id = ${len(params) + 1}")
-            params.append(project.primary_admin_user_id)
-            
+        field_map = {
+            "name": project.name, "code": project.code, "status": project.status,
+            "primary_admin_user_id": project.primary_admin_user_id,
+            "description": project.description, "budget": project.budget,
+            "organization": project.organization, "start_date": project.start_date,
+            "end_date": project.end_date, "latitude": project.latitude,
+            "longitude": project.longitude, "location_name": project.location_name,
+        }
+        for field, val in field_map.items():
+            if val is not None:
+                update_fields.append(f"{field} = ${len(params) + 1}")
+                params.append(val)
+
         if not update_fields:
             return {"success": True, "message": "No fields to update"}
-            
+
         params.append(project_id)
-        query = f"UPDATE admin_core.projects SET {', '.join(update_fields)} WHERE id = ${len(params)} RETURNING *"
+        query = f"UPDATE workspace.projects SET {', '.join(update_fields)} WHERE id = ${len(params)} RETURNING *"
         row = await conn.fetchrow(query, *params)
         if not row:
             raise HTTPException(status_code=404, detail="Project not found")
-            
+
         return {"success": True, "project": dict(row)}
     except asyncpg.exceptions.UniqueViolationError:
         raise HTTPException(status_code=400, detail="Project code already exists")

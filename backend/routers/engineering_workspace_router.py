@@ -1,7 +1,9 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Header, HTTPException, BackgroundTasks, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 import json
+import csv
+import io
 from uuid import UUID
 from datetime import datetime
 import asyncpg
@@ -41,6 +43,16 @@ async def init_tables():
             ALTER TABLE workspace.layers ADD COLUMN IF NOT EXISTS owner_email TEXT;
             ALTER TABLE workspace.layers ADD COLUMN IF NOT EXISTS owner_phone TEXT;
 
+            -- Phase 10: Soft delete columns
+            ALTER TABLE workspace.projects ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+            ALTER TABLE workspace.projects ADD COLUMN IF NOT EXISTS deleted_by TEXT;
+            ALTER TABLE workspace.project_sites ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+            ALTER TABLE workspace.project_sites ADD COLUMN IF NOT EXISTS deleted_by TEXT;
+            ALTER TABLE workspace.layers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+            ALTER TABLE workspace.layers ADD COLUMN IF NOT EXISTS deleted_by TEXT;
+            ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+            ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS deleted_by TEXT;
+
             
             CREATE TABLE IF NOT EXISTS workspace.projects (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -76,29 +88,54 @@ async def init_tables():
                 properties JSONB,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
             );
+
+            -- Phase 10: Audit log table
+            CREATE TABLE IF NOT EXISTS workspace.audit_log (
+                id BIGSERIAL PRIMARY KEY,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                user_id TEXT,
+                payload JSONB,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            );
         """)
         _tables_created = True
 
 class ProjectBase(BaseModel):
     name: str
+    code: Optional[str] = None
     description: Optional[str] = None
     status: Optional[str] = "active"
     budget: Optional[float] = None
     organization: Optional[str] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None
+    primary_admin_user_id: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_name: Optional[str] = None
 
 class LayerBase(BaseModel):
     project_id: str
     name: str
+    parent_layer_id: Optional[str] = None
     layer_type: Optional[str] = None
     description: Optional[str] = None
     owner_name: Optional[str] = None
     owner_email: Optional[str] = None
     owner_phone: Optional[str] = None
-    department: Optional[str] = None
+    # ── Real FK fields (integer references) ──────────────────────────────────
+    department_id: Optional[int] = None          # FK → workspace.departments.id
+    responsible_employee_id: Optional[int] = None # FK → workspace.employees.id
+    responsible_role: Optional[str] = None
+    managing_department_id: Optional[int] = None  # FK → workspace.departments.id
+    site_id: Optional[int] = None               # FK → workspace.project_sites.id
+    status: str = "ACTIVE"
     color: str = "#3b82f6"
     visible: bool = True
+    # ── Deprecated text fields (accepted but ignored in DB writes) ──────────
+    department: Optional[str] = None
 
 class AssetBase(BaseModel):
     layer_id: str
@@ -111,29 +148,119 @@ class AssetBase(BaseModel):
     department_owner: str
     geometry: Dict[str, Any]
     properties: Dict[str, Any]
+    site_id: Optional[int] = None  # FK → workspace.project_sites.id
+
+# ─── Permission constants ────────────────────────────────────────────────────
+ADMIN_ROLES     = {'super_admin', 'project_admin'}
+SITE_ADMIN_ROLES = {'super_admin', 'project_admin', 'site_manager'}
+WRITE_ROLES     = {'super_admin', 'project_admin', 'site_manager', 'layer_owner', 'operator'}
+SUB_LAYER_ROLES = {'super_admin', 'project_admin', 'site_manager', 'layer_owner'}
+ALL_ROLES       = {'super_admin', 'project_admin', 'site_manager', 'layer_owner', 'operator', 'viewer'}
+
+async def get_user_project_role(conn, project_id: int, user_id: Optional[str], header_role: Optional[str]) -> str:
+    """
+    Returns the effective workspace role for a user in a project.
+    - 'super_admin' header role always bypasses DB lookup (system-level admin).
+    - Otherwise queries workspace.project_memberships.
+    - Returns 'none' if no membership found.
+    """
+    if header_role == 'super_admin':
+        return 'super_admin'
+    if not user_id or not user_id.strip().isdigit():
+        return 'none'
+    row = await conn.fetchrow(
+        """SELECT role FROM workspace.project_memberships
+           WHERE project_id = $1 AND employee_id = $2 AND status = 'active'""",
+        project_id, int(user_id)
+    )
+    return row['role'] if row else 'none'
+
+async def get_user_site_ids(conn, project_id: int, user_id: Optional[str], role: str) -> Optional[list]:
+    """
+    Returns list of accessible site_ids for a user.
+    - super_admin / project_admin → None  (means all sites)
+    - site_manager → only assigned sites from workspace.site_memberships
+    - layer_owner / operator / viewer → None (site filtering is layer-based, not site-based)
+    """
+    if role in ('super_admin', 'project_admin', 'layer_owner', 'operator', 'viewer'):
+        return None  # unrestricted at site level
+    if role == 'site_manager' and user_id and user_id.strip().isdigit():
+        rows = await conn.fetch(
+            """SELECT site_id FROM workspace.site_memberships
+               WHERE employee_id = $1 AND project_id = $2 AND status = 'active'""",
+            int(user_id), project_id
+        )
+        return [r['site_id'] for r in rows] if rows else []
+    return None
+
+async def can_write_to_site(conn, project_id: int, site_id: Optional[int],
+                             user_id: Optional[str], role: str) -> bool:
+    """
+    Super admin / project_admin → always yes.
+    site_manager → only if this site_id is in their site_memberships.
+    layer_owner / operator → yes (layer-level check handles restriction).
+    viewer → no.
+    """
+    if role in ('super_admin', 'project_admin'):
+        return True
+    if role == 'viewer' or role == 'none':
+        return False
+    if role == 'site_manager':
+        if site_id is None:
+            return False  # site_manager must have an explicit site_id
+        if not user_id or not user_id.strip().isdigit():
+            return False
+        row = await conn.fetchrow(
+            """SELECT id FROM workspace.site_memberships
+               WHERE employee_id = $1 AND site_id = $2 AND status = 'active'""",
+            int(user_id), site_id
+        )
+        return row is not None
+    return True  # layer_owner, operator
+
+
+# ─── Phase 10: Audit Log Helper ─────────────────────────────────────────────
+async def log_action(conn, entity_type: str, entity_id: str, action: str,
+                     user_id: Optional[str], payload: dict = None):
+    """يُسجّل كل عملية إنشاء/تحديث/حذف في workspace.audit_log"""
+    try:
+        await conn.execute(
+            """INSERT INTO workspace.audit_log (entity_type, entity_id, action, user_id, payload)
+               VALUES ($1, $2, $3, $4, $5::jsonb)""",
+            entity_type, entity_id, action, user_id, json.dumps(payload or {})
+        )
+    except Exception as exc:
+        print(f"[audit_log] فشل التسجيل: {exc}")
+
 
 @router.get("/projects")
 async def get_projects():
+    """المصدر الوحيد للمشاريع: workspace.projects"""
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT id, name, code as description, status, created_at
-            FROM admin_core.projects 
-            ORDER BY created_at DESC
+            SELECT id, name, code, description, status, budget, organization,
+                   start_date, end_date, latitude, longitude, location_name,
+                   primary_admin_user_id, created_at
+            FROM workspace.projects
+            WHERE deleted_at IS NULL
+            ORDER BY id DESC
         """)
         return [{
-            "id": str(r["id"]), 
-            "name": r["name"], 
-            "description": r["description"], 
-            "status": r.get("status"), 
-            "budget": None, 
-            "organization": None, 
-            "start_date": None, 
-            "end_date": None,
-            "latitude": None,
-            "longitude": None,
-            "location_name": None
+            "id": str(r["id"]),
+            "name": r["name"],
+            "code": r.get("code"),
+            "description": r.get("description"),
+            "status": r.get("status"),
+            "budget": float(r["budget"]) if r.get("budget") else None,
+            "organization": r.get("organization"),
+            "start_date": r.get("start_date"),
+            "end_date": r.get("end_date"),
+            "latitude": float(r["latitude"]) if r.get("latitude") else None,
+            "longitude": float(r["longitude"]) if r.get("longitude") else None,
+            "location_name": r.get("location_name"),
+            "primary_admin_user_id": r.get("primary_admin_user_id"),
         } for r in rows]
 
 
@@ -202,14 +329,24 @@ async def import_geojson_project(payload: dict):
 
 @router.post("/projects")
 async def create_project(project: ProjectBase):
+    """إنشاء مشروع جديد في workspace.projects (المصدر الوحيد)"""
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow("""
-            INSERT INTO workspace.projects (name, description, status, budget, organization, start_date, end_date)
-            VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
-        """, project.name, project.description, project.status, project.budget, project.organization, project.start_date, project.end_date)
-        return {"id": str(row["id"]), **project.dict()}
+            INSERT INTO workspace.projects
+                (name, code, description, status, budget, organization,
+                 start_date, end_date, latitude, longitude, location_name, primary_admin_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            RETURNING id;
+        """,
+            project.name, project.code, project.description, project.status,
+            project.budget, project.organization, project.start_date, project.end_date,
+            project.latitude, project.longitude, project.location_name, project.primary_admin_user_id
+        )
+        new_id = str(row["id"])
+        await log_action(conn, "project", new_id, "create", None, {"name": project.name})
+        return {"id": new_id, **project.dict()}
 
 
 # ==== Single Project Endpoints ==== #
@@ -318,31 +455,347 @@ async def get_layers(projectId: str):
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT id, project_id, name, layer_type, description, owner_name, owner_email, owner_phone, department, color, visible FROM workspace.layers WHERE project_id = $1;", projectId)
-        return [{"id": str(r["id"]), "projectId": str(r["project_id"]), "name": r["name"], "layer_type": r.get("layer_type"), "description": r["description"], "owner_name": r["owner_name"], "owner_email": r.get("owner_email"), "owner_phone": r.get("owner_phone"), "department": r["department"], "color": r["color"], "visible": r["visible"]} for r in rows]
+        rows = await conn.fetch("""
+            SELECT l.id, l.project_id, l.parent_layer_id, l.name, l.layer_type, l.description,
+                   l.owner_name, l.owner_email, l.owner_phone, l.department,
+                   l.department_id, l.responsible_employee_id, l.responsible_role,
+                   l.managing_department_id, l.status, l.color, l.visible,
+                   d.name AS department_name, d.name_ar AS department_name_ar,
+                   e.name AS employee_name, e.role AS employee_role
+            FROM workspace.layers l
+            LEFT JOIN workspace.departments d ON d.id = l.department_id
+            LEFT JOIN workspace.employees e ON e.id = l.responsible_employee_id
+            WHERE l.project_id = $1
+        """, int(projectId))
+        return [{
+            "id": str(r["id"]),
+            "projectId": str(r["project_id"]),
+            "parentId": str(r["parent_layer_id"]) if r["parent_layer_id"] else None,
+            "name": r["name"],
+            "layer_type": r.get("layer_type"),
+            "description": r["description"],
+            "owner_name": r["owner_name"],
+            "owner_email": r.get("owner_email"),
+            "owner_phone": r.get("owner_phone"),
+            "department_id": r.get("department_id"),
+            "department_name": r.get("department_name"),
+            "department_name_ar": r.get("department_name_ar"),
+            "responsible_employee_id": r.get("responsible_employee_id"),
+            "employee_name": r.get("employee_name"),
+            "employee_role": r.get("employee_role"),
+            "responsible_role": r.get("responsible_role"),
+            "managing_department_id": r.get("managing_department_id"),
+            "status": r.get("status"),
+            "color": r["color"],
+            "visible": r["visible"],
+        } for r in rows]
 
 @router.post("/layers")
+
+class LayerPatch(BaseModel):
+    name: Optional[str] = None
+    department_id: Optional[int] = None
+    responsible_employee_id: Optional[int] = None
+    responsible_role: Optional[str] = None
+    managing_department_id: Optional[int] = None
+    status: Optional[str] = None
+
+@router.post("/projects/{project_id}/layers/main")
+async def create_main_layer(
+    project_id: str,
+    layer: LayerBase,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        role = await get_user_project_role(conn, int(project_id), x_user_id, x_user_role)
+        if role not in ADMIN_ROLES and role != 'site_manager':
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permission denied: creating main layers requires project_admin, site_manager, or super_admin. Your role: '{role}'"
+            )
+        # site_manager can only create layers on their assigned sites
+        if role == 'site_manager':
+            allowed = await can_write_to_site(conn, int(project_id), layer.site_id, x_user_id, role)
+            if not allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Permission denied: site_manager can only create layers on their assigned site(s)"
+                )
+        row = await conn.fetchrow("""
+            INSERT INTO workspace.layers (
+                project_id, name, layer_type, description, owner_name,
+                department_id, responsible_employee_id, responsible_role,
+                managing_department_id, site_id, status, color, visible
+            )
+            VALUES ($1, $2, 'main', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id;
+        """, int(project_id), layer.name, layer.description, layer.owner_name,
+             layer.department_id, layer.responsible_employee_id, layer.responsible_role,
+             layer.managing_department_id, layer.site_id, layer.status or 'ACTIVE',
+             layer.color, layer.visible)
+        new_id = str(row["id"])
+        await log_action(conn, "layer", new_id, "create", x_user_id, {"name": layer.name, "layer_type": "main", "project_id": project_id})
+        return {"id": new_id, **layer.dict(), "projectId": project_id, "parentId": None, "layer_type": "main", "siteId": layer.site_id}
+
+@router.post("/projects/{project_id}/layers/sub")
+async def create_sub_layer(
+    project_id: str, 
+    layer: LayerBase,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
+    if not layer.parent_layer_id:
+        raise HTTPException(status_code=400, detail="parent_layer_id is required for sub layers")
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        parent = await conn.fetchrow("""
+            SELECT id, project_id, layer_type, responsible_employee_id, owner_name 
+            FROM workspace.layers 
+            WHERE id = $1::uuid
+        """, layer.parent_layer_id)
+
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent layer not found")
+        if str(parent['project_id']) != str(project_id):
+            raise HTTPException(status_code=400, detail="Parent layer belongs to a different project")
+        if parent['layer_type'] != 'main' and parent['layer_type'] is not None:
+             raise HTTPException(status_code=400, detail="Sublayers can only be added to main layers")
+
+        role = await get_user_project_role(conn, int(project_id), x_user_id, x_user_role)
+        # layer_owner can create subs only under their own responsible main layer
+        if role in ADMIN_ROLES:
+            pass  # full access
+        elif role == 'site_manager':
+            # site_manager can create sub-layers on their assigned sites
+            parent_site = await conn.fetchval(
+                "SELECT site_id FROM workspace.layers WHERE id = $1::uuid", layer.parent_layer_id)
+            allowed = await can_write_to_site(conn, int(project_id), parent_site, x_user_id, role)
+            if not allowed:
+                raise HTTPException(status_code=403,
+                    detail="Permission denied: site_manager can only add sublayers on their assigned site")
+        elif role == 'layer_owner':
+            parent_emp_id = parent.get('responsible_employee_id')
+            if not x_user_id or not x_user_id.strip().isdigit() or int(x_user_id) != parent_emp_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Permission denied: layer_owner can only add sublayers under their own assigned main layer"
+                )
+        else:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permission denied: role '{role}' cannot create sublayers"
+            )
+
+        # Sublayer inherits site_id from parent if not explicitly provided
+        parent_site = await conn.fetchval(
+            "SELECT site_id FROM workspace.layers WHERE id = $1::uuid", layer.parent_layer_id
+        )
+        effective_site_id = layer.site_id if layer.site_id is not None else parent_site
+
+        row = await conn.fetchrow("""
+            INSERT INTO workspace.layers (
+                project_id, parent_layer_id, name, layer_type, description, owner_name,
+                department_id, responsible_employee_id, responsible_role,
+                managing_department_id, site_id, status, color, visible
+            )
+            VALUES ($1, $2::uuid, $3, 'sub', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id;
+        """, int(project_id), layer.parent_layer_id, layer.name, layer.description, layer.owner_name,
+             layer.department_id, layer.responsible_employee_id, layer.responsible_role,
+             layer.managing_department_id, effective_site_id, layer.status or 'ACTIVE',
+             layer.color, layer.visible)
+        new_id = str(row["id"])
+        await log_action(conn, "layer", new_id, "create", x_user_id, {"name": layer.name, "layer_type": "sub", "project_id": project_id, "parent_layer_id": layer.parent_layer_id})
+        return {"id": new_id, **layer.dict(), "projectId": project_id, "parentId": layer.parent_layer_id, "layer_type": "sub", "siteId": effective_site_id}
+
+@router.get("/projects/{project_id}/layers/tree")
+async def get_project_layers_tree(
+    project_id: str,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None),
+    site_id: Optional[str] = None
+):
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        project = await conn.fetchrow("SELECT id, name FROM workspace.projects WHERE id::text = $1", str(project_id))
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        role = await get_user_project_role(conn, int(project_id), x_user_id, x_user_role)
+
+        # Build site filter fragment
+        site_filter = ""
+        site_params: list = [int(project_id)]
+        if site_id and site_id.isdigit():
+            site_filter = "AND l.site_id = $2"
+            site_params.append(int(site_id))
+
+        if role == 'layer_owner' and x_user_id and x_user_id.strip().isdigit():
+            emp_id = int(x_user_id)
+            emp_idx = len(site_params) + 1
+            site_params.append(emp_id)
+            layers = await conn.fetch(f"""
+                SELECT l.id, l.parent_layer_id, l.name, l.layer_type, l.responsible_employee_id,
+                       l.managing_department_id, l.site_id, l.status, l.color, l.visible,
+                       COUNT(a.id) AS feature_count
+                FROM workspace.layers l
+                LEFT JOIN workspace.assets a ON a.layer_id = l.id
+                WHERE l.project_id = $1 {site_filter}
+                  AND (l.layer_type = 'main'
+                       OR l.parent_layer_id IN (
+                           SELECT id FROM workspace.layers
+                           WHERE project_id = $1 AND responsible_employee_id = ${emp_idx}
+                       ))
+                GROUP BY l.id
+            """, *site_params)
+        else:
+            layers = await conn.fetch(f"""
+                SELECT l.id, l.parent_layer_id, l.name, l.layer_type, l.responsible_employee_id,
+                       l.managing_department_id, l.site_id, l.status, l.color, l.visible,
+                       COUNT(a.id) AS feature_count
+                FROM workspace.layers l
+                LEFT JOIN workspace.assets a ON a.layer_id = l.id
+                WHERE l.project_id = $1 {site_filter}
+                GROUP BY l.id
+            """, *site_params)
+
+        nodes = {}
+        for l in layers:
+            l_dict = dict(l)
+            l_dict['id'] = str(l_dict['id'])
+            l_dict['parent_layer_id'] = str(l_dict['parent_layer_id']) if l_dict['parent_layer_id'] else None
+            l_dict['site_id'] = l_dict.get('site_id')
+            l_dict['children'] = []
+            l_dict['feature_count'] = int(l_dict.get('feature_count') or 0)
+            nodes[l_dict['id']] = l_dict
+
+        tree = []
+        for l_id, l_dict in nodes.items():
+            parent_id = l_dict.get('parent_layer_id')
+            if parent_id and parent_id in nodes:
+                nodes[parent_id]['children'].append(l_dict)
+            else:
+                tree.append(l_dict)
+                
+        return {
+            "project": {"id": str(project["id"]), "name": project["name"]},
+            "layers": tree
+        }
+
+@router.get("/projects/{project_id}/layers/visible")
+async def get_project_layers_visible(project_id: str, site_id: Optional[str] = None):
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        if site_id and site_id.isdigit():
+            rows = await conn.fetch("""
+                SELECT id, parent_layer_id, name, layer_type, description, owner_name, department,
+                       color, visible, responsible_employee_id, responsible_role,
+                       managing_department_id, site_id, status
+                FROM workspace.layers
+                WHERE project_id = $1 AND site_id = $2
+            """, int(project_id), int(site_id))
+        else:
+            rows = await conn.fetch("""
+                SELECT id, parent_layer_id, name, layer_type, description, owner_name, department,
+                       color, visible, responsible_employee_id, responsible_role,
+                       managing_department_id, site_id, status
+                FROM workspace.layers
+                WHERE project_id = $1
+            """, int(project_id))
+
+        result = []
+        for r in rows:
+            d = dict(r)
+            d['id'] = str(d['id'])
+            d['projectId'] = project_id
+            d['parentId'] = str(d['parent_layer_id']) if d['parent_layer_id'] else None
+            d['siteId'] = d.get('site_id')
+            result.append(d)
+        return result
+
+@router.patch("/layers/{layer_id}")
+async def patch_layer(layer_id: str, patch: LayerPatch):
+    await init_tables()
+    pool = await get_db_pool()
+    
+    update_fields = []
+    args = [layer_id]
+    idx = 2
+    for k, v in patch.dict(exclude_unset=True).items():
+        update_fields.append(f"{k} = ${idx}")
+        args.append(v)
+        idx += 1
+        
+    if not update_fields:
+        return {"status": "ok", "message": "No fields to update"}
+        
+    query = f"UPDATE workspace.layers SET {', '.join(update_fields)}, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *"
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(query, *args)
+        if not row:
+            raise HTTPException(status_code=404, detail="Layer not found")
+        
+        d = dict(row)
+        d['id'] = str(d['id'])
+        d['parent_layer_id'] = str(d['parent_layer_id']) if d['parent_layer_id'] else None
+        return d
+
 async def create_layer(layer: LayerBase):
     await init_tables()
     pool = await get_db_pool()
+    # UUID parsing safe wrapper
+    pid = layer.parent_layer_id if layer.parent_layer_id and layer.parent_layer_id != "" else None
+    
     async with pool.acquire() as conn:
         row = await conn.fetchrow("""
-            INSERT INTO workspace.layers (project_id, name, layer_type, description, owner_name, owner_email, owner_phone, department, color, visible)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id;
-        """, layer.project_id, layer.name, layer.layer_type, layer.description, layer.owner_name, layer.owner_email, layer.owner_phone, layer.department, layer.color, layer.visible)
-        return {"id": str(row["id"]), **layer.dict(), "projectId": layer.project_id}
+            INSERT INTO workspace.layers (project_id, parent_layer_id, name, layer_type, description, owner_name, owner_email, owner_phone, department, color, visible, responsible_employee_id, responsible_role, managing_department_id, status)
+            VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id;
+        """, layer.project_id, pid, layer.name, layer.layer_type, layer.description, layer.owner_name, layer.owner_email, layer.owner_phone, layer.department, layer.color, layer.visible, layer.responsible_employee_id, layer.responsible_role, layer.managing_department_id, layer.status)
+        return {"id": str(row["id"]), **layer.dict(), "projectId": layer.project_id, "parentId": pid}
 
 @router.get("/assets")
-async def get_assets(projectId: str):
+async def get_assets(
+    projectId: str,
+    siteId: Optional[str] = None,
+    layerId: Optional[str] = None,
+    page: int = 1,
+    limit: int = 100
+):
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT a.id, a.layer_id, a.asset_id, a.asset_type, a.asset_name, a.status, a.health_score, a.installation_date, a.department_owner, ST_AsGeoJSON(a.geometry) as geometry, a.properties
+        # Build strict filter: project required, site optional, layer optional
+        conditions = ["l.project_id = $1", "a.deleted_at IS NULL"]
+        params: list = [int(projectId)]
+
+        if siteId and siteId.isdigit():
+            params.append(int(siteId))
+            conditions.append(f"a.site_id = ${len(params)}")
+
+        if layerId and layerId.strip():
+            params.append(layerId.strip())
+            conditions.append(f"a.layer_id = ${len(params)}")
+
+        where_clause = " AND ".join(conditions)
+        # Clamp pagination
+        page = max(1, page)
+        limit = min(max(1, limit), 500)
+        offset = (page - 1) * limit
+        params.extend([limit, offset])
+        rows = await conn.fetch(f"""
+            SELECT a.id, a.layer_id, a.asset_id, a.asset_type, a.asset_name, a.status,
+                   a.health_score, a.installation_date, a.department_owner,
+                   ST_AsGeoJSON(a.geometry) as geometry, a.properties, a.site_id
             FROM workspace.assets a
             JOIN workspace.layers l ON a.layer_id = l.id
-            WHERE l.project_id = $1;
-        """, projectId)
+            WHERE {where_clause}
+            LIMIT ${len(params)-1} OFFSET ${len(params)};
+        """, *params)
         return [{
             "id": str(r["id"]),
             "type": "Feature",
@@ -356,22 +809,53 @@ async def get_assets(projectId: str):
                 "status": r["status"],
                 "health_score": r["health_score"],
                 "installation_date": r["installation_date"],
-                "department_owner": r["department_owner"]
+                "department_owner": r["department_owner"],
+                "site_id": r["site_id"]
             }
         } for r in rows]
 
 @router.post("/assets")
-async def create_asset(asset: AssetBase):
+async def create_asset(
+    asset: AssetBase,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
+        # Resolve the layer's project to check membership
+        layer_row = await conn.fetchrow(
+            "SELECT project_id FROM workspace.layers WHERE id = $1", asset.layer_id
+        )
+        if not layer_row:
+            raise HTTPException(status_code=404, detail="Layer not found")
+        project_id = int(layer_row['project_id'])
+        role = await get_user_project_role(conn, project_id, x_user_id, x_user_role)
+        if role not in WRITE_ROLES:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permission denied: role '{role}' cannot add assets. Required: operator or above"
+            )
         geom_str = json.dumps(asset.geometry)
         props_str = json.dumps(asset.properties)
+        # Resolve site_id: use explicit value or inherit from layer
+        effective_site_id = asset.site_id
+        if effective_site_id is None:
+            effective_site_id = await conn.fetchval(
+                "SELECT site_id FROM workspace.layers WHERE id = $1", asset.layer_id
+            )
         row = await conn.fetchrow("""
-            INSERT INTO workspace.assets (project_id, layer_id, asset_id, asset_type, asset_name, status, health_score, installation_date, department_owner, geometry, properties)
-            VALUES ((SELECT project_id FROM workspace.layers WHERE id = $1), $1, $2, $3, $4, $5, $6, $7, $8, ST_SetSRID(ST_GeomFromGeoJSON($9), 4326), $10::jsonb) RETURNING id;
-        """, asset.layer_id, asset.asset_id, asset.asset_type, asset.asset_name, asset.status, asset.health_score, asset.installation_date, asset.department_owner, geom_str, props_str)
-        return {"id": str(row["id"])}
+            INSERT INTO workspace.assets
+                (project_id, layer_id, asset_id, asset_type, asset_name, status,
+                 health_score, installation_date, department_owner, geometry, properties, site_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ST_SetSRID(ST_GeomFromGeoJSON($10), 4326), $11::jsonb, $12)
+            RETURNING id;
+        """, str(project_id), asset.layer_id, asset.asset_id, asset.asset_type, asset.asset_name,
+             asset.status, asset.health_score, asset.installation_date, asset.department_owner,
+             geom_str, props_str, effective_site_id)
+        new_asset_id = str(row["id"])
+        await log_action(conn, "asset", new_asset_id, "create", x_user_id, {"asset_name": asset.asset_name, "asset_type": asset.asset_type, "layer_id": asset.layer_id})
+        return {"id": new_asset_id, "site_id": effective_site_id}
 
 @router.put("/assets/{id}")
 async def update_asset(id: str, asset: AssetBase):
@@ -388,11 +872,31 @@ async def update_asset(id: str, asset: AssetBase):
         return {"id": id}
 
 @router.delete("/assets/{id}")
-async def delete_asset(id: str):
+async def delete_asset(
+    id: str,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM workspace.assets WHERE id = $1", id)
+        asset_row = await conn.fetchrow(
+            "SELECT a.id, l.project_id FROM workspace.assets a JOIN workspace.layers l ON l.id=a.layer_id WHERE a.id=$1",
+            id
+        )
+        if not asset_row:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        role = await get_user_project_role(conn, int(asset_row['project_id']), x_user_id, x_user_role)
+        if role not in SUB_LAYER_ROLES:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permission denied: role '{role}' cannot delete assets. Required: layer_owner or above"
+            )
+        await conn.execute(
+            "UPDATE workspace.assets SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2",
+            x_user_id, id
+        )
+        await log_action(conn, "asset", id, "delete", x_user_id)
         return {"id": id}
 
 
@@ -734,11 +1238,1218 @@ async def get_work_orders(
             }
 
 
-@router.delete("/projects/{project_id}")
-async def delete_project(project_id: str):
+@router.get("/departments")
+async def get_departments():
+    """Get all departments from workspace.departments for dropdown selection."""
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        # Also let's just delete the project (and its assets via cascade if handled, but we use simple delete)
-        await conn.execute("DELETE FROM workspace.projects WHERE id = $1", project_id)
+        try:
+            rows = await conn.fetch(
+                "SELECT id, name, name_ar FROM workspace.departments WHERE status = 'active' OR status IS NULL ORDER BY name"
+            )
+            return [dict(r) for r in rows]
+        except Exception as e:
+            return []
+
+
+@router.get("/employees")
+async def get_employees():
+    """Get all employees from workspace.employees for dropdown selection."""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(
+                "SELECT id, name, role FROM workspace.employees ORDER BY name"
+            )
+            return [dict(r) for r in rows]
+        except Exception as e:
+            return []
+
+
+@router.patch("/projects/{project_id}")
+async def update_project(project_id: str, data: ProjectBase):
+    """تحديث مشروع في workspace.projects"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        update_fields = []
+        args = []
+        idx = 1
+        field_map = {
+            "name": data.name, "code": data.code, "description": data.description,
+            "status": data.status, "budget": data.budget, "organization": data.organization,
+            "start_date": data.start_date, "end_date": data.end_date,
+            "latitude": data.latitude, "longitude": data.longitude,
+            "location_name": data.location_name, "primary_admin_user_id": data.primary_admin_user_id,
+        }
+        for field, val in field_map.items():
+            if val is not None:
+                update_fields.append(f"{field} = ${idx}")
+                args.append(val)
+                idx += 1
+        if not update_fields:
+            return {"id": project_id, "message": "لا توجد حقول للتحديث"}
+        args.append(int(project_id))
+        row = await conn.fetchrow(
+            f"UPDATE workspace.projects SET {', '.join(update_fields)} WHERE id = ${idx} RETURNING id",
+            *args
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="المشروع غير موجود")
+        return {"id": str(row["id"]), **data.dict()}
+
+@router.delete("/projects/{project_id}")
+async def delete_project(project_id: str,
+                          x_user_id: Optional[str] = Header(None)):
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE workspace.projects SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL",
+            x_user_id, project_id
+        )
+        await log_action(conn, "project", project_id, "delete", x_user_id)
         return {"status": "success", "message": f"Project {project_id} deleted"}
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# PROJECT SITES  —  workspace.project_sites
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+class SiteBase(BaseModel):
+    name: str
+    code: Optional[str] = None
+    site_type: Optional[str] = "field"
+    description: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    status: Optional[str] = "active"
+    parent_site_id: Optional[int] = None
+
+
+class SitePatch(BaseModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    site_type: Optional[str] = None
+    description: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    status: Optional[str] = None
+    parent_site_id: Optional[int] = None
+
+
+async def _ensure_sites_table(conn):
+    """تأكد من وجود الجدول — يُنشئه إذا لم يكن موجوداً"""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS workspace.project_sites (
+            id             SERIAL PRIMARY KEY,
+            project_id     INTEGER NOT NULL REFERENCES workspace.projects(id) ON DELETE CASCADE,
+            name           TEXT NOT NULL,
+            code           TEXT,
+            site_type      TEXT DEFAULT 'field',
+            description    TEXT,
+            latitude       DOUBLE PRECISION,
+            longitude      DOUBLE PRECISION,
+            status         TEXT DEFAULT 'active',
+            parent_site_id INTEGER REFERENCES workspace.project_sites(id) ON DELETE SET NULL,
+            created_at     TIMESTAMPTZ DEFAULT NOW(),
+            updated_at     TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+
+@router.get("/projects/{project_id}/my-permissions")
+async def get_my_permissions(
+    project_id: int,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
+    """
+    يُعيد الصلاحيات الفعلية للمستخدم في هذا المشروع:
+    - role
+    - allowed_site_ids (null = كل المواقع، [] = لا شيء)
+    - can_create_main_layer, can_create_sub_layer, can_upload, can_delete
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        role = await get_user_project_role(conn, project_id, x_user_id, x_user_role)
+        allowed_sites = await get_user_site_ids(conn, project_id, x_user_id, role)
+
+        # Layer-level: layer_owner's owned layers
+        owned_layer_ids: list = []
+        if role == 'layer_owner' and x_user_id and x_user_id.strip().isdigit():
+            rows = await conn.fetch(
+                """SELECT id FROM workspace.layers
+                   WHERE project_id = $1 AND responsible_employee_id = $2""",
+                project_id, int(x_user_id)
+            )
+            owned_layer_ids = [str(r['id']) for r in rows]
+
+        return {
+            "project_id": project_id,
+            "employee_id": int(x_user_id) if x_user_id and x_user_id.strip().isdigit() else None,
+            "role": role,
+            "allowed_site_ids": allowed_sites,   # None = all, [] = none
+            "owned_layer_ids": owned_layer_ids,   # layer_owner only
+            "permissions": {
+                "can_view":              role in ALL_ROLES,
+                "can_create_main_layer": role in ADMIN_ROLES or role == 'site_manager',
+                "can_create_sub_layer":  role in SUB_LAYER_ROLES,
+                "can_upload":            role in WRITE_ROLES,
+                "can_draw":              role in WRITE_ROLES,
+                "can_delete_asset":      role in SUB_LAYER_ROLES,
+                "can_manage_sites":      role in ADMIN_ROLES,
+                "can_manage_members":    role in ADMIN_ROLES,
+            }
+        }
+
+
+@router.get("/projects/{project_id}/sites")
+async def list_project_sites(
+    project_id: int,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None)
+):
+    """جلب مواقع المشروع — site_manager يرى مواقعه فقط"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        await _ensure_sites_table(conn)
+        role = await get_user_project_role(conn, project_id, x_user_id, x_user_role)
+        if role == 'none':
+            raise HTTPException(status_code=403, detail="No access to this project")
+
+        if role == 'site_manager':
+            allowed_sites = await get_user_site_ids(conn, project_id, x_user_id, role)
+            if allowed_sites is None or len(allowed_sites) == 0:
+                return {"success": True, "sites": []}
+            rows = await conn.fetch("""
+                SELECT id, project_id, name, code, site_type, description,
+                       latitude, longitude, status, parent_site_id,
+                       created_at, updated_at
+                FROM workspace.project_sites
+                WHERE project_id = $1 AND id = ANY($2) AND deleted_at IS NULL
+                ORDER BY id ASC
+            """, project_id, allowed_sites)
+        else:
+            rows = await conn.fetch("""
+                SELECT id, project_id, name, code, site_type, description,
+                       latitude, longitude, status, parent_site_id,
+                       created_at, updated_at
+                FROM workspace.project_sites
+                WHERE project_id = $1 AND deleted_at IS NULL
+                ORDER BY id ASC
+            """, project_id)
+        return {"success": True, "sites": [dict(r) for r in rows]}
+
+
+@router.post("/projects/{project_id}/sites")
+async def create_project_site(project_id: int, site: SiteBase,
+                               x_user_role: str = Header(default="viewer"),
+                               x_user_id: str = Header(default="0")):
+    """إنشاء موقع — project_admin أو super_admin فقط"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        role = await get_user_project_role(conn, project_id, x_user_id, x_user_role)
+        if role not in ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail=f"Permission denied: only project_admin can create sites. Role: '{role}'")
+        await _ensure_sites_table(conn)
+        # تحقق من وجود المشروع
+        proj = await conn.fetchrow("SELECT id FROM workspace.projects WHERE id = $1", project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="المشروع غير موجود")
+        row = await conn.fetchrow("""
+            INSERT INTO workspace.project_sites
+                (project_id, name, code, site_type, description,
+                 latitude, longitude, status, parent_site_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            RETURNING *
+        """, project_id, site.name, site.code, site.site_type, site.description,
+            site.latitude, site.longitude, site.status, site.parent_site_id)
+        new_site = dict(row)
+        await log_action(conn, "project_site", str(new_site['id']), "create", x_user_id, {"name": site.name, "project_id": project_id})
+        return {"success": True, "site": new_site}
+
+
+@router.patch("/sites/{site_id}")
+async def update_project_site(site_id: int, data: SitePatch,
+                               x_user_role: str = Header(default="viewer"),
+                               x_user_id: str = Header(default="0")):
+    """تحديث موقع — project_admin أو site_manager على موقعه"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        # جلب project_id من الموقع
+        site_row = await conn.fetchrow("SELECT project_id FROM workspace.project_sites WHERE id = $1", site_id)
+        if not site_row:
+            raise HTTPException(status_code=404, detail="الموقع غير موجود")
+        proj_id = site_row['project_id']
+        role = await get_user_project_role(conn, proj_id, x_user_id, x_user_role)
+        if role not in ADMIN_ROLES:
+            if role == 'site_manager':
+                allowed = await can_write_to_site(conn, proj_id, site_id, x_user_id, role)
+                if not allowed:
+                    raise HTTPException(status_code=403, detail="site_manager لا يملك صلاحية تحديث هذا الموقع")
+            else:
+                raise HTTPException(status_code=403, detail=f"Permission denied: role '{role}' cannot update sites")
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        update_fields = []
+        args = []
+        idx = 1
+        field_map = {
+            "name": data.name, "code": data.code, "site_type": data.site_type,
+            "description": data.description, "latitude": data.latitude,
+            "longitude": data.longitude, "status": data.status,
+            "parent_site_id": data.parent_site_id,
+        }
+        for field, val in field_map.items():
+            if val is not None:
+                update_fields.append(f"{field} = ${idx}")
+                args.append(val)
+                idx += 1
+        if not update_fields:
+            return {"success": True, "message": "لا توجد حقول للتحديث"}
+        update_fields.append(f"updated_at = NOW()")
+        args.append(site_id)
+        row = await conn.fetchrow(
+            f"UPDATE workspace.project_sites SET {', '.join(update_fields)} WHERE id = ${idx} RETURNING *",
+            *args
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="الموقع غير موجود")
+        return {"success": True, "site": dict(row)}
+
+
+@router.delete("/sites/{site_id}")
+async def delete_project_site(site_id: int,
+                               x_user_role: str = Header(default="viewer"),
+                               x_user_id: str = Header(default="0")):
+    """حذف موقع — project_admin أو super_admin فقط"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        site_row = await conn.fetchrow("SELECT project_id FROM workspace.project_sites WHERE id = $1", site_id)
+        if not site_row:
+            raise HTTPException(status_code=404, detail="الموقع غير موجود")
+        role = await get_user_project_role(conn, site_row['project_id'], x_user_id, x_user_role)
+        if role not in ADMIN_ROLES:
+            raise HTTPException(status_code=403, detail=f"Permission denied: only project_admin can delete sites. Role: '{role}'")
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE workspace.project_sites SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL",
+            x_user_id, site_id
+        )
+        deleted = int(result.split()[-1]) if result else 0
+        if not deleted:
+            raise HTTPException(status_code=404, detail="الموقع غير موجود")
+        await log_action(conn, "project_site", str(site_id), "delete", x_user_id)
+        return {"success": True, "message": f"تم حذف الموقع {site_id}"}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Phase 11 — GIS Intelligence: Buffer / Nearby / Intersect (PostGIS)
+# POST /api/v1/workspace/spatial/buffer
+# POST /api/v1/workspace/spatial/nearby
+# POST /api/v1/workspace/spatial/intersect
+# ──────────────────────────────────────────────────────────────────────────────
+
+class BufferRequest(BaseModel):
+    geometry: Dict[str, Any]          # GeoJSON geometry (any type)
+    distance_meters: float = 500.0   # Buffer distance in meters
+    project_id: Optional[str] = None
+
+class NearbyRequest(BaseModel):
+    longitude: float
+    latitude: float
+    radius_meters: float = 500.0
+    project_id: Optional[str] = None
+    site_id: Optional[str] = None
+
+class IntersectRequest(BaseModel):
+    polygon: Dict[str, Any]           # GeoJSON Polygon geometry
+    project_id: Optional[str] = None
+    site_id: Optional[str] = None
+
+
+@router.post("/spatial/buffer")
+async def spatial_buffer(req: BufferRequest):
+    """
+    يُحسب نطاق (buffer) حول أي هندسة جغرافية بمسافة بالمتر.
+    يستخدم PostGIS ST_Buffer + ST_Transform للدقة الكاملة.
+    """
+    await init_tables()
+    pool = await get_db_pool()
+    geom_str = json.dumps(req.geometry)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT ST_AsGeoJSON(
+                ST_Transform(
+                    ST_Buffer(
+                        ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($1), 4326), 3857),
+                        $2
+                    ),
+                    4326
+                )
+            ) AS buffer_geom
+        """, geom_str, req.distance_meters)
+        if not row or not row['buffer_geom']:
+            raise HTTPException(status_code=422, detail="فشل حساب النطاق — تحقق من الهندسة")
+        return {
+            "type": "Feature",
+            "geometry": json.loads(row['buffer_geom']),
+            "properties": {
+                "distance_meters": req.distance_meters,
+                "analysis_type": "buffer"
+            }
+        }
+
+
+@router.post("/spatial/nearby")
+async def spatial_nearby(req: NearbyRequest):
+    """
+    يجد جميع الأصول ضمن نطاق دائري (radius) حول نقطة محددة.
+    يستخدم PostGIS ST_DWithin.
+    """
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        conditions = ["a.deleted_at IS NULL",
+                      "ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))",
+                      "ST_DWithin(ST_Transform(a.geometry::geometry, 3857), ST_Transform(ST_SetSRID(ST_MakePoint($1,$2),4326), 3857), $3)"]
+        params: list = [req.longitude, req.latitude, req.radius_meters]
+
+        if req.project_id:
+            try:
+                params.append(int(req.project_id))
+                conditions.append(f"l.project_id = ${len(params)}")
+            except ValueError:
+                pass
+        if req.site_id and req.site_id.isdigit():
+            params.append(int(req.site_id))
+            conditions.append(f"a.site_id = ${len(params)}")
+
+        where = " AND ".join(conditions)
+        rows = await conn.fetch(f"""
+            SELECT a.id, a.asset_id, a.asset_type, a.asset_name, a.status,
+                   a.health_score, a.site_id, a.layer_id,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry,
+                   a.properties,
+                   ST_Distance(
+                       ST_Transform(a.geometry::geometry, 3857),
+                       ST_Transform(ST_SetSRID(ST_MakePoint($1,$2),4326), 3857)
+                   ) AS distance_m
+            FROM workspace.assets a
+            JOIN workspace.layers l ON a.layer_id = l.id
+            WHERE {where}
+            ORDER BY distance_m ASC
+            LIMIT 200
+        """, *params)
+
+        features = []
+        for r in rows:
+            geom = json.loads(r['geometry']) if r['geometry'] else None
+            props = json.loads(r['properties']) if r['properties'] else {}
+            props.update({
+                "id": str(r['id']),
+                "asset_id": r['asset_id'],
+                "asset_type": r['asset_type'],
+                "asset_name": r['asset_name'],
+                "status": r['status'],
+                "health_score": r['health_score'],
+                "distance_m": round(float(r['distance_m']), 1),
+                "analysis_type": "nearby",
+            })
+            features.append({"type": "Feature", "geometry": geom, "properties": props})
+
+        return {"type": "FeatureCollection", "features": features, "count": len(features)}
+
+
+@router.post("/spatial/intersect")
+async def spatial_intersect(req: IntersectRequest):
+    """
+    يجد جميع الأصول التي تتقاطع مع مضلع محدد.
+    يستخدم PostGIS ST_Intersects.
+    """
+    await init_tables()
+    pool = await get_db_pool()
+    polygon_str = json.dumps(req.polygon)
+    async with pool.acquire() as conn:
+        conditions = ["a.deleted_at IS NULL",
+                      "ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))",
+                      "ST_Intersects(a.geometry::geometry, ST_SetSRID(ST_GeomFromGeoJSON($1), 4326))"]
+        params: list = [polygon_str]
+
+        if req.project_id:
+            try:
+                params.append(int(req.project_id))
+                conditions.append(f"l.project_id = ${len(params)}")
+            except ValueError:
+                pass
+        if req.site_id and req.site_id.isdigit():
+            params.append(int(req.site_id))
+            conditions.append(f"a.site_id = ${len(params)}")
+
+        where = " AND ".join(conditions)
+        rows = await conn.fetch(f"""
+            SELECT a.id, a.asset_id, a.asset_type, a.asset_name, a.status,
+                   a.health_score, a.site_id, a.layer_id,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry, a.properties
+            FROM workspace.assets a
+            JOIN workspace.layers l ON a.layer_id = l.id
+            WHERE {where}
+            LIMIT 500
+        """, *params)
+
+        features = []
+        for r in rows:
+            geom = json.loads(r['geometry']) if r['geometry'] else None
+            props = json.loads(r['properties']) if r['properties'] else {}
+            props.update({
+                "id": str(r['id']),
+                "asset_id": r['asset_id'],
+                "asset_type": r['asset_type'],
+                "asset_name": r['asset_name'],
+                "status": r['status'],
+                "health_score": r['health_score'],
+                "analysis_type": "intersect",
+            })
+            features.append({"type": "Feature", "geometry": geom, "properties": props})
+
+        return {"type": "FeatureCollection", "features": features, "count": len(features)}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Phase 9 — CSV / Excel Data Upload (ERP side)
+# POST /api/v1/workspace/upload-csv
+# ──────────────────────────────────────────────────────────────────────────────
+
+class UploadResult(BaseModel):
+    success: bool
+    rows_imported: int
+    rows_skipped: int
+    rows_incomplete: int
+    module: str
+    project_id: Optional[int]
+    site_id: Optional[int]
+    preview: List[Dict[str, Any]]
+    errors: List[str]
+
+
+@router.post("/upload-csv", response_model=UploadResult)
+async def upload_csv(
+    file: UploadFile = File(...),
+    module: str = Form("generic"),           # hr | assets | maintenance | finance | generic
+    project_id: Optional[int] = Form(None),
+    site_id: Optional[int] = Form(None),
+    column_map: Optional[str] = Form(None),  # JSON: {"csv_col": "db_field", ...}
+    x_user_id: Optional[str] = Header(None),
+):
+    """
+    يقبل ملف CSV أو اسم يُنتهي بـ .csv
+    يُحلّل الأعمدة ويخزّن السجلات في workspace.uploaded_data
+    السجلات الناقصة تُحفظ بوضع "incomplete" ولا تُحجب.
+    """
+    filename = file.filename or ""
+    if not filename.lower().endswith((".csv", ".txt")):
+        raise HTTPException(status_code=400, detail="يُقبل ملفات CSV فقط (.csv)")
+
+    content = await file.read()
+    try:
+        text = content.decode("utf-8-sig")   # يتعامل مع BOM
+    except UnicodeDecodeError:
+        try:
+            text = content.decode("windows-1256")  # دعم Windows Arabic
+        except Exception:
+            raise HTTPException(status_code=400, detail="تعذّر قراءة الملف — تأكد من ترميز UTF-8")
+
+    # تحليل CSV
+    reader = list(csv.DictReader(io.StringIO(text)))
+    if not reader:
+        raise HTTPException(status_code=400, detail="الملف فارغ أو لا يحتوي على صفوف")
+
+    col_map: Dict[str, str] = {}
+    if column_map:
+        try:
+            col_map = json.loads(column_map)
+        except Exception:
+            col_map = {}
+
+    # حقول إلزامية حسب الوحدة
+    required_fields: Dict[str, List[str]] = {
+        "hr":          ["name"],
+        "assets":      ["asset_name"],
+        "maintenance": ["title"],
+        "finance":     ["amount"],
+        "generic":     [],
+    }
+    required = required_fields.get(module, [])
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        # إنشاء جدول التخزين إن لم يكن موجوداً
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS workspace.uploaded_data (
+                id          BIGSERIAL PRIMARY KEY,
+                module      TEXT NOT NULL,
+                project_id  INTEGER,
+                site_id     INTEGER,
+                row_data    JSONB NOT NULL,
+                status      TEXT NOT NULL DEFAULT 'complete',
+                source_file TEXT,
+                uploaded_by TEXT,
+                created_at  TIMESTAMPTZ DEFAULT NOW()
+            )
+        """)
+
+        rows_imported = 0
+        rows_skipped  = 0
+        rows_incomplete = 0
+        errors: List[str] = []
+        preview: List[Dict[str, Any]] = []
+
+        for i, raw_row in enumerate(reader):
+            # تطبيق column_map
+            row: Dict[str, Any] = {}
+            for csv_col, val in raw_row.items():
+                db_field = col_map.get(csv_col, csv_col)
+                row[db_field] = val.strip() if isinstance(val, str) else val
+
+            # تحقق من الحقول الإلزامية
+            missing = [f for f in required if not row.get(f)]
+            status  = "incomplete" if missing else "complete"
+            if missing:
+                rows_incomplete += 1
+
+            # إضافة سياق المشروع/الموقع
+            if project_id:
+                row["_project_id"] = project_id
+            if site_id:
+                row["_site_id"] = site_id
+
+            try:
+                await conn.execute(
+                    """INSERT INTO workspace.uploaded_data
+                       (module, project_id, site_id, row_data, status, source_file, uploaded_by)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                    module,
+                    project_id,
+                    site_id,
+                    json.dumps(row, ensure_ascii=False),
+                    status,
+                    filename,
+                    x_user_id or "web",
+                )
+                rows_imported += 1
+            except Exception as e:
+                rows_skipped += 1
+                errors.append(f"صف {i + 2}: {str(e)[:80]}")
+
+            if len(preview) < 5:
+                preview.append({"_status": status, **row})
+
+    return UploadResult(
+        success=True,
+        rows_imported=rows_imported,
+        rows_skipped=rows_skipped,
+        rows_incomplete=rows_incomplete,
+        module=module,
+        project_id=project_id,
+        site_id=site_id,
+        preview=preview,
+        errors=errors[:10],
+    )
+
+
+@router.get("/uploaded-data")
+async def get_uploaded_data(
+    module: Optional[str] = None,
+    project_id: Optional[int] = None,
+    site_id: Optional[int] = None,
+    limit: int = 100,
+):
+    """عرض البيانات المرفوعة مع فلترة"""
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        try:
+            await conn.execute("SELECT 1 FROM workspace.uploaded_data LIMIT 1")
+        except Exception:
+            return {"rows": [], "total": 0}
+
+        conditions = []
+        params: List[Any] = []
+        if module:
+            params.append(module)
+            conditions.append(f"module = ${len(params)}")
+        if project_id is not None:
+            params.append(project_id)
+            conditions.append(f"project_id = ${len(params)}")
+        if site_id is not None:
+            params.append(site_id)
+            conditions.append(f"site_id = ${len(params)}")
+
+        where = "WHERE " + " AND ".join(conditions) if conditions else ""
+        params.append(limit)
+        rows = await conn.fetch(
+            f"SELECT id, module, project_id, site_id, row_data, status, source_file, created_at "
+            f"FROM workspace.uploaded_data {where} ORDER BY created_at DESC LIMIT ${len(params)}",
+            *params,
+        )
+        result = []
+        for r in rows:
+            result.append({
+                "id": r["id"],
+                "module": r["module"],
+                "project_id": r["project_id"],
+                "site_id": r["site_id"],
+                "data": json.loads(r["row_data"]) if isinstance(r["row_data"], str) else r["row_data"],
+                "status": r["status"],
+                "source_file": r["source_file"],
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            })
+        return {"rows": result, "total": len(result)}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Digital Brain — Context Summary (Phase 8)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/context-summary")
+async def get_context_summary(
+    project_id: Optional[int] = None,
+    site_id: Optional[int] = None,
+    layer_id: Optional[str] = None,
+    x_user_role: Optional[str] = Header(None),
+    x_user_id: Optional[str] = Header(None),
+):
+    """
+    ملخص الذكاء الرقمي للسياق المحدد (مشروع + موقع + طبقة).
+    يُستخدم من AI Assistant وPlatform Intelligence.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        result: dict = {"context": {}, "summary": {}, "alerts": [], "ai_context_text": ""}
+
+        # ── PROJECT ───────────────────────────────────────────────
+        if project_id:
+            proj = await conn.fetchrow(
+                "SELECT id, name, code, status, description FROM workspace.projects WHERE id = $1",
+                project_id
+            )
+            if proj:
+                site_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM workspace.project_sites WHERE project_id = $1", project_id
+                )
+                layer_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM workspace.layers WHERE project_id = $1", project_id
+                )
+                asset_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM workspace.assets WHERE project_id = $1", str(project_id)
+                )
+                result["context"]["project"] = {
+                    "id": proj["id"], "name": proj["name"],
+                    "code": proj["code"], "status": proj["status"]
+                }
+                result["summary"]["project"] = {
+                    "sites": site_count, "layers": layer_count, "assets": asset_count
+                }
+                if site_count == 0:
+                    result["alerts"].append({
+                        "level": "warning",
+                        "msg": f"المشروع '{proj['name']}' لا يحتوي على مواقع — يُنصح بإضافة موقع أولاً"
+                    })
+                if layer_count == 0:
+                    result["alerts"].append({
+                        "level": "info",
+                        "msg": f"المشروع '{proj['name']}' لا يحتوي على طبقات بعد"
+                    })
+
+        # ── SITE ──────────────────────────────────────────────────
+        if site_id:
+            site = await conn.fetchrow(
+                "SELECT id, name, code, site_type, status FROM workspace.project_sites WHERE id = $1",
+                site_id
+            )
+            if site:
+                site_layer_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM workspace.layers WHERE site_id = $1", site_id
+                )
+                site_asset_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM workspace.assets WHERE site_id = $1", site_id
+                )
+                result["context"]["site"] = {
+                    "id": site["id"], "name": site["name"],
+                    "type": site["site_type"], "status": site["status"]
+                }
+                result["summary"]["site"] = {
+                    "layers": site_layer_count, "assets": site_asset_count
+                }
+                if site_layer_count == 0:
+                    result["alerts"].append({
+                        "level": "warning",
+                        "msg": f"الموقع '{site['name']}' لا يحتوي على طبقات — أضف طبقة رئيسية لبدء العمل"
+                    })
+
+        # ── LAYER ─────────────────────────────────────────────────
+        if layer_id:
+            try:
+                import uuid
+                layer_uuid = uuid.UUID(layer_id)
+                layer = await conn.fetchrow(
+                    """SELECT id, name, layer_type, status,
+                              responsible_employee_id
+                       FROM workspace.layers WHERE id = $1""",
+                    layer_uuid
+                )
+                if layer:
+                    layer_asset_count = await conn.fetchval(
+                        "SELECT COUNT(*) FROM workspace.assets WHERE layer_id = $1", layer_uuid
+                    )
+                    result["context"]["layer"] = {
+                        "id": str(layer["id"]), "name": layer["name"],
+                        "type": layer["layer_type"], "status": layer["status"]
+                    }
+                    result["summary"]["layer"] = {
+                        "assets": layer_asset_count,
+                        "feature_count": layer_asset_count
+                    }
+                    if not layer["responsible_employee_id"]:
+                        result["alerts"].append({
+                            "level": "info",
+                            "msg": f"الطبقة '{layer['name']}' ليس لها موظف مسؤول معيّن"
+                        })
+                    if layer_asset_count == 0:
+                        result["alerts"].append({
+                            "level": "info",
+                            "msg": f"الطبقة '{layer['name']}' لا تحتوي على بيانات بعد — ارفع ملفاً أو ارسم يدوياً"
+                        })
+            except Exception:
+                pass  # invalid UUID — skip
+
+        # ── بناء نص السياق للـ AI ─────────────────────────────────
+        ctx_parts = []
+        if "project" in result["context"]:
+            p = result["context"]["project"]
+            s = result["summary"]["project"]
+            ctx_parts.append(
+                f"المشروع: {p['name']} (الحالة: {p['status']}) — "
+                f"{s['sites']} موقع، {s['layers']} طبقة، {s['assets']} أصل"
+            )
+        if "site" in result["context"]:
+            s = result["context"]["site"]
+            ss = result["summary"]["site"]
+            ctx_parts.append(
+                f"الموقع: {s['name']} (نوع: {s['type']}) — "
+                f"{ss['layers']} طبقة، {ss['assets']} أصل"
+            )
+        if "layer" in result["context"]:
+            l = result["context"]["layer"]
+            ls = result["summary"]["layer"]
+            ctx_parts.append(
+                f"الطبقة: {l['name']} (نوع: {l['type']}) — {ls['assets']} أصل"
+            )
+        if result["alerts"]:
+            ctx_parts.append("⚠️ تنبيهات: " + " | ".join(a["msg"] for a in result["alerts"]))
+
+        result["ai_context_text"] = "\n".join(ctx_parts) if ctx_parts else "لم يتم تحديد سياق"
+        return result
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Phase 11B — Intelligence Hub: Digital Twin / Alerts / GIS-AI / Simulation
+# جميع النقاط تستخدم workspace.assets مباشرة — لا تعتمد على جداول مفقودة
+# ══════════════════════════════════════════════════════════════════════════════
+
+# Digital Twin: تحليل صحة الأصول الرقمية حسب المشروع
+@router.get("/intelligence/twin/{project_id}")
+async def get_digital_twin_status(project_id: str):
+    """
+    نموذج التوأم الرقمي — يعيد حالة جميع أصول المشروع:
+    - توزيع الصحة حسب نوع الأصل
+    - قائمة الأصول عالية المخاطر (health < 60)
+    - إحصائيات إجمالية
+    """
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        # Overall health distribution
+        summary = await conn.fetchrow("""
+            SELECT
+                count(*) AS total,
+                count(*) FILTER (WHERE health_score >= 80) AS healthy,
+                count(*) FILTER (WHERE health_score >= 60 AND health_score < 80) AS moderate,
+                count(*) FILTER (WHERE health_score < 60 AND health_score IS NOT NULL) AS critical,
+                count(*) FILTER (WHERE health_score IS NULL) AS unknown,
+                round(avg(health_score) FILTER (WHERE health_score IS NOT NULL), 1) AS avg_health
+            FROM workspace.assets
+            WHERE project_id = $1 AND deleted_at IS NULL
+        """, project_id)
+
+        # Health by asset type
+        by_type = await conn.fetch("""
+            SELECT asset_type,
+                   count(*) AS total,
+                   round(avg(health_score) FILTER (WHERE health_score IS NOT NULL), 1) AS avg_health,
+                   count(*) FILTER (WHERE health_score < 60 AND health_score IS NOT NULL) AS at_risk
+            FROM workspace.assets
+            WHERE project_id = $1 AND deleted_at IS NULL
+            GROUP BY asset_type
+            ORDER BY at_risk DESC
+        """, project_id)
+
+        # High-risk assets (health < 60 or status inactive)
+        high_risk = await conn.fetch("""
+            SELECT a.id::text, a.asset_id, a.asset_type, a.asset_name,
+                   a.health_score, a.status, a.layer_id::text,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry
+            FROM workspace.assets a
+            WHERE a.project_id = $1 AND a.deleted_at IS NULL
+              AND (a.health_score < 60 OR a.status ILIKE '%inactive%' OR a.status ILIKE '%غير%')
+              AND a.geometry IS NOT NULL
+              AND ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))
+            ORDER BY a.health_score ASC NULLS LAST
+            LIMIT 50
+        """, project_id)
+
+        return {
+            "project_id": project_id,
+            "summary": {
+                "total": summary["total"] or 0,
+                "healthy": summary["healthy"] or 0,
+                "moderate": summary["moderate"] or 0,
+                "critical": summary["critical"] or 0,
+                "unknown": summary["unknown"] or 0,
+                "avg_health": float(summary["avg_health"]) if summary["avg_health"] else None,
+            },
+            "by_type": [
+                {
+                    "asset_type": r["asset_type"],
+                    "total": r["total"],
+                    "avg_health": float(r["avg_health"]) if r["avg_health"] else None,
+                    "at_risk": r["at_risk"],
+                }
+                for r in by_type
+            ],
+            "high_risk": [
+                {
+                    "id": r["id"],
+                    "asset_id": r["asset_id"],
+                    "asset_type": r["asset_type"],
+                    "asset_name": r["asset_name"],
+                    "health_score": r["health_score"],
+                    "status": r["status"],
+                    "layer_id": r["layer_id"],
+                    "geometry": json.loads(r["geometry"]) if r["geometry"] else None,
+                }
+                for r in high_risk
+            ],
+            "analysis_type": "digital_twin",
+        }
+
+
+# Early Warning: تنبيهات مبكرة من risk_alerts + أصول منخفضة الصحة
+@router.get("/intelligence/alerts/{project_id}")
+async def get_intelligence_alerts(project_id: str):
+    """
+    نظام الإنذار المبكر — يجمع:
+    1. تنبيهات workspace.risk_alerts المرتبطة بأصول المشروع
+    2. تنبيهات تلقائية من أصول health_score < 60
+    """
+    await init_tables()
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        # Get stored risk alerts for this project's assets
+        stored_alerts = await conn.fetch("""
+            SELECT ra.id::text, ra.asset_id::text, ra.severity, ra.description,
+                   ra.detected_date, ra.resolved, ra.created_at,
+                   a.asset_type, a.asset_name, a.health_score,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry
+            FROM workspace.risk_alerts ra
+            JOIN workspace.assets a ON ra.asset_id::text = a.id::text
+            WHERE a.project_id = $1 AND ra.resolved = false
+              AND (a.geometry IS NULL OR ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326)))
+            ORDER BY CASE ra.severity
+                WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2
+                WHEN 'MODERATE' THEN 3 ELSE 4 END
+        """, project_id)
+
+        # Auto-generate warnings from low-health assets
+        auto_alerts = await conn.fetch("""
+            SELECT a.id::text, a.asset_id, a.asset_type, a.asset_name,
+                   a.health_score, a.status,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry
+            FROM workspace.assets a
+            WHERE a.project_id = $1 AND a.deleted_at IS NULL
+              AND a.health_score IS NOT NULL AND a.health_score < 60
+              AND (a.geometry IS NULL OR ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326)))
+            ORDER BY a.health_score ASC
+            LIMIT 30
+        """, project_id)
+
+        def severity_from_health(h):
+            if h is None: return "UNKNOWN"
+            if h < 20: return "CRITICAL"
+            if h < 40: return "HIGH"
+            return "MODERATE"
+
+        alerts = []
+        # Add stored alerts
+        for r in stored_alerts:
+            alerts.append({
+                "alert_id": r["id"],
+                "source": "risk_alert",
+                "asset_id": r["asset_id"],
+                "asset_type": r["asset_type"],
+                "asset_name": r["asset_name"],
+                "severity": r["severity"],
+                "description": r["description"],
+                "health_score": r["health_score"],
+                "detected_at": r["detected_date"].isoformat() if r["detected_date"] else None,
+                "geometry": json.loads(r["geometry"]) if r["geometry"] else None,
+            })
+        # Add auto alerts
+        existing_asset_ids = {r["asset_id"] for r in stored_alerts}
+        for r in auto_alerts:
+            if r["asset_id"] not in existing_asset_ids:
+                alerts.append({
+                    "alert_id": f"auto-{r['id']}",
+                    "source": "auto_health",
+                    "asset_id": r["asset_id"],
+                    "asset_type": r["asset_type"],
+                    "asset_name": r["asset_name"],
+                    "severity": severity_from_health(r["health_score"]),
+                    "description": f"صحة الأصل منخفضة: {r['health_score']}%",
+                    "health_score": r["health_score"],
+                    "detected_at": None,
+                    "geometry": json.loads(r["geometry"]) if r["geometry"] else None,
+                })
+
+        return {
+            "project_id": project_id,
+            "total": len(alerts),
+            "critical": sum(1 for a in alerts if a["severity"] == "CRITICAL"),
+            "high": sum(1 for a in alerts if a["severity"] == "HIGH"),
+            "moderate": sum(1 for a in alerts if a["severity"] == "MODERATE"),
+            "alerts": alerts,
+        }
+
+
+class GisQueryRequest(BaseModel):
+    query: str
+    project_id: Optional[str] = None
+    site_id: Optional[str] = None
+
+# GIS AI Query: استعلام ذكي باللغة الطبيعية
+@router.post("/intelligence/gis-query")
+async def gis_intelligence_query(req: GisQueryRequest):
+    """
+    استعلام GIS ذكي — يفسر الاستعلام ويُنفذ عملية مكانية مناسبة:
+    - "أصول خطرة" / "risky" → assets with health < 60
+    - "خطوط أنابيب" / "pipeline" → filter by asset_type
+    - "أقرب" / "nearest to" + coords → ST_DWithin
+    - "ضمن منطقة" / "within area" → ST_Intersects
+    """
+    from map_query_engine import parse_natural_language_query
+    q = req.query.lower()
+
+    # Parse intent with engine
+    parsed = parse_natural_language_query(req.query)
+
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        conditions = ["a.deleted_at IS NULL"]
+        params: list = []
+
+        if req.project_id:
+            params.append(req.project_id)
+            conditions.append(f"a.project_id = ${len(params)}")
+
+        # Intent routing — keyword-based for Arabic and English
+        intent = "search"
+        result_label = "نتائج البحث"
+
+        risk_kws = ["خطر", "مخاطر", "تالف", "risky", "risk", "critical", "حرج", "منخفض"]
+        pipeline_kws = ["أنبوب", "خط", "pipeline", "pipe", "duct"]
+        sensor_kws = ["حساس", "مستشعر", "sensor"]
+        reservoir_kws = ["خزان", "بركة", "reservoir", "tank"]
+        inactive_kws = ["متوقف", "معطل", "inactive", "offline", "غير فعال"]
+
+        if any(kw in q for kw in risk_kws):
+            intent = "high_risk"
+            result_label = "الأصول عالية المخاطر"
+            conditions.append("a.health_score < 60 AND a.health_score IS NOT NULL")
+        elif any(kw in q for kw in pipeline_kws):
+            intent = "asset_type"
+            result_label = "خطوط الأنابيب"
+            params.append("Pipeline")
+            conditions.append(f"a.asset_type ILIKE ${len(params)}")
+        elif any(kw in q for kw in sensor_kws):
+            intent = "asset_type"
+            result_label = "الحساسات"
+            params.append("Sensor")
+            conditions.append(f"a.asset_type ILIKE ${len(params)}")
+        elif any(kw in q for kw in reservoir_kws):
+            intent = "asset_type"
+            result_label = "الخزانات"
+            params.append("Reservoir")
+            conditions.append(f"a.asset_type ILIKE ${len(params)}")
+        elif any(kw in q for kw in inactive_kws):
+            intent = "inactive"
+            result_label = "الأصول المتوقفة"
+            conditions.append("a.status ILIKE '%inactive%' OR a.status ILIKE '%غير%'")
+
+        where = " AND ".join(conditions)
+        rows = await conn.fetch(f"""
+            SELECT a.id::text, a.asset_id, a.asset_type, a.asset_name,
+                   a.health_score, a.status, a.layer_id::text,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry
+            FROM workspace.assets a
+            WHERE {where}
+              AND a.geometry IS NOT NULL
+              AND ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))
+            ORDER BY a.health_score ASC NULLS LAST
+            LIMIT 100
+        """, *params)
+
+        features = [
+            {
+                "type": "Feature",
+                "geometry": json.loads(r["geometry"]),
+                "properties": {
+                    "id": r["id"],
+                    "asset_id": r["asset_id"],
+                    "asset_type": r["asset_type"],
+                    "asset_name": r["asset_name"],
+                    "health_score": r["health_score"],
+                    "status": r["status"],
+                    "layer_id": r["layer_id"],
+                    "analysis_type": "gis_query",
+                }
+            }
+            for r in rows
+        ]
+
+        return {
+            "query": req.query,
+            "intent": intent,
+            "result_label": result_label,
+            "engine_parse": parsed,
+            "count": len(features),
+            "type": "FeatureCollection",
+            "features": features,
+        }
+
+
+class SimulateRequest(BaseModel):
+    project_id: str
+    event_type: str = "pipe_failure"   # pipe_failure | sensor_outage | flood | power_loss
+    severity: str = "medium"           # low | medium | high | critical
+    asset_id: Optional[str] = None     # specific asset to simulate
+
+# Simulation: ماذا يحدث لو؟
+@router.post("/intelligence/simulate")
+async def simulate_scenario(req: SimulateRequest):
+    """
+    محرك السيناريوهات — يحاكي تأثير حدث على الأصول:
+    يحدد الأصول المتأثرة استناداً إلى علاقات المشروع والقرب الجغرافي.
+    """
+    await init_tables()
+    pool = await get_db_pool()
+
+    severity_radius = {"low": 200, "medium": 500, "high": 1500, "critical": 5000}
+    severity_health_impact = {"low": 10, "medium": 25, "high": 50, "critical": 80}
+    radius_m = severity_radius.get(req.severity, 500)
+    health_drop = severity_health_impact.get(req.severity, 25)
+
+    async with pool.acquire() as conn:
+        # Get source asset if specified
+        source_asset = None
+        if req.asset_id:
+            source_asset = await conn.fetchrow("""
+                SELECT a.id::text, a.asset_id, a.asset_type, a.asset_name,
+                       a.health_score, a.status,
+                       ST_AsGeoJSON(a.geometry::geometry) as geometry,
+                       ST_X(ST_Centroid(a.geometry::geometry)) as lon,
+                       ST_Y(ST_Centroid(a.geometry::geometry)) as lat
+                FROM workspace.assets a
+                WHERE (a.id::text = $1 OR a.asset_id = $1)
+                  AND a.deleted_at IS NULL
+                  AND a.geometry IS NOT NULL
+                  AND ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))
+            """, req.asset_id)
+
+        # If no asset or no geometry, get centroid of project assets
+        if not source_asset:
+            source_asset = await conn.fetchrow("""
+                SELECT ST_X(ST_Centroid(ST_Collect(a.geometry::geometry))) as lon,
+                       ST_Y(ST_Centroid(ST_Collect(a.geometry::geometry))) as lat
+                FROM workspace.assets a
+                WHERE a.project_id = $1 AND a.deleted_at IS NULL
+                  AND a.geometry IS NOT NULL
+                  AND ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))
+            """, req.project_id)
+
+        if not source_asset or not source_asset["lon"]:
+            raise HTTPException(status_code=404, detail="لم يتم العثور على أصل للمحاكاة")
+
+        lon, lat = float(source_asset["lon"]), float(source_asset["lat"])
+
+        # Find affected assets within radius
+        affected = await conn.fetch("""
+            SELECT a.id::text, a.asset_id, a.asset_type, a.asset_name,
+                   a.health_score, a.status,
+                   ST_AsGeoJSON(a.geometry::geometry) as geometry,
+                   ST_Distance(
+                       ST_Transform(a.geometry::geometry, 3857),
+                       ST_Transform(ST_SetSRID(ST_MakePoint($1,$2), 4326), 3857)
+                   ) AS distance_m
+            FROM workspace.assets a
+            WHERE a.project_id = $3 AND a.deleted_at IS NULL
+              AND a.geometry IS NOT NULL
+              AND ST_Within(a.geometry::geometry, ST_MakeEnvelope(-180,-90,180,90,4326))
+              AND ST_DWithin(
+                  ST_Transform(a.geometry::geometry, 3857),
+                  ST_Transform(ST_SetSRID(ST_MakePoint($1,$2), 4326), 3857),
+                  $4
+              )
+            ORDER BY distance_m ASC
+            LIMIT 100
+        """, lon, lat, req.project_id, float(radius_m))
+
+        event_labels = {
+            "pipe_failure": "انكسار خط أنابيب",
+            "sensor_outage": "عطل حساس",
+            "flood": "فيضان",
+            "power_loss": "انقطاع الكهرباء",
+        }
+
+        affected_features = []
+        for r in affected:
+            projected_health = max(0, (r["health_score"] or 80) - health_drop)
+            affected_features.append({
+                "type": "Feature",
+                "geometry": json.loads(r["geometry"]) if r["geometry"] else None,
+                "properties": {
+                    "id": r["id"],
+                    "asset_id": r["asset_id"],
+                    "asset_type": r["asset_type"],
+                    "asset_name": r["asset_name"],
+                    "current_health": r["health_score"],
+                    "projected_health": projected_health,
+                    "health_drop": health_drop,
+                    "distance_m": round(float(r["distance_m"]), 1),
+                    "impact_level": "critical" if projected_health < 20 else "high" if projected_health < 40 else "moderate",
+                    "analysis_type": "simulation",
+                }
+            })
+
+        return {
+            "project_id": req.project_id,
+            "event_type": req.event_type,
+            "event_label": event_labels.get(req.event_type, req.event_type),
+            "severity": req.severity,
+            "epicenter": {"lon": lon, "lat": lat, "radius_m": radius_m},
+            "total_affected": len(affected_features),
+            "critical_assets": sum(1 for f in affected_features if f["properties"]["impact_level"] == "critical"),
+            "estimated_health_drop": health_drop,
+            "type": "FeatureCollection",
+            "features": affected_features,
+        }
+
 

@@ -50,6 +50,12 @@ class AskRequest(BaseModel):
     context: Optional[str] = Field(None, description="السياق: 'map', 'assets', 'projects'")
     asset_id: Optional[str] = Field(None, description="معرف الأصل (للاستعلامات المتعلقة بأصل معين)")
     project_id: Optional[str] = Field(None, description="معرف المشروع")
+    project_name: Optional[str] = Field(None, description="اسم المشروع الحالي")
+    layer_id: Optional[str] = Field(None, description="معرف الطبقة النشطة")
+    layer_name: Optional[str] = Field(None, description="اسم الطبقة النشطة")
+    feature_count: Optional[int] = Field(None, description="عدد العناصر في الطبقة النشطة")
+    visible_layer_names: Optional[List[str]] = Field(None, description="أسماء الطبقات المرئية على الخريطة")
+    module: Optional[str] = Field(None, description="الوحدة/الصفحة الحالية")
     location: Optional[Dict[str, float]] = Field(None, description="الموقع الحالي على الخريطة")
     language: str = Field("ar", description="اللغة: 'ar' أو 'en'")
 
@@ -109,12 +115,35 @@ async def ask_assistant(request: AskRequest):
         ai_router = get_ai_router()
         orchestrator = get_orchestrator(db_pool=pool, llm_router=ai_router)
         
-        # Build context
+        # Build workspace summary for LLM context
+        workspace_parts = []
+        if request.project_name:
+            workspace_parts.append(f"المشروع: {request.project_name}")
+        elif request.project_id:
+            workspace_parts.append(f"معرف المشروع: {request.project_id}")
+        if request.layer_name:
+            workspace_parts.append(f"الطبقة النشطة: {request.layer_name}")
+        if request.feature_count is not None:
+            workspace_parts.append(f"عدد العناصر في الطبقة: {request.feature_count}")
+        if request.visible_layer_names:
+            workspace_parts.append(f"الطبقات المرئية: {', '.join(request.visible_layer_names)}")
+        if request.module:
+            workspace_parts.append(f"الوحدة: {request.module}")
+        workspace_summary = " | ".join(workspace_parts) if workspace_parts else None
+
+        # Build context dict
         context = {
-            "session_id": request.context.get("session_id", conversation_id) if request.context else conversation_id,
+            "session_id": conversation_id,
             "asset_id": request.asset_id,
             "project_id": request.project_id,
-            "location": request.location
+            "project_name": request.project_name,
+            "layer_id": request.layer_id,
+            "layer_name": request.layer_name,
+            "feature_count": request.feature_count,
+            "visible_layer_names": request.visible_layer_names or [],
+            "module": request.module or "engineering-workspace",
+            "location": request.location,
+            "workspace_context": workspace_summary,
         }
         
         # Process through orchestrator (NEW - includes synthesis)
@@ -134,11 +163,19 @@ async def ask_assistant(request: AskRequest):
         if response_type:
             spatial_insights = [{"type": response_type}]
         
+        # Orchestrator returns actions/map_commands, not map_actions directly
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
+        )
+
         return AssistantResponse(
             response=result.get("response", "تم معالجة الطلب بنجاح."),
-            model_used=result.get("metadata", {}).get("llm_provider", "synthesis"),
+            model_used=result.get("metadata", {}).get("llm_provider", "groq"),
             latency_ms=latency_ms,
-            map_actions=result.get("map_actions"),
+            map_actions=map_actions if map_actions else None,
             knowledge_learned=True,
             spatial_insights=spatial_insights,
             confidence=result.get("confidence", 0.95)
