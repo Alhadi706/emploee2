@@ -168,7 +168,11 @@ class AIModelRouter:
             elif model == ModelProvider.OPENAI:
                 response = await self._call_openai(prompt, max_tokens, temperature)
             else:
-                response = self._fallback_response(prompt, task_type)
+                # Phase 13D: no provider available — raise error (do not return hardcoded text)
+                raise LLMUnavailableError(
+                    f"No LLM provider available for task_type={task_type.value}. "
+                    "Configure GROK_API_KEY or OPENAI_API_KEY or start Ollama."
+                )
             
             latency_ms = int((time.time() - start_time) * 1000)
             
@@ -315,27 +319,34 @@ class AIModelRouter:
             except:
                 pass
         
-        # Last resort: static response
-        return {
-            "response": self._fallback_response(prompt, task_type),
-            "model": "none"
-        }
+        # Phase 13D: all providers exhausted — raise structured error (no hardcoded text)
+        raise LLMUnavailableError(
+            f"All LLM providers failed or unavailable for task_type={task_type.value}"
+        )
     
     def _fallback_response(self, prompt: str, task_type: TaskType) -> str:
-        """استجابة ثابتة عند فشل جميع النماذج"""
-        
-        if task_type == TaskType.DATA_ANALYSIS:
-            return "⚠️ نماذج الذكاء الاصطناعي غير متاحة حالياً. يرجى التحقق من تكوين API أو تشغيل Ollama محلياً."
-        elif task_type == TaskType.QUICK_QUERY:
-            return "عذراً، لا يمكنني معالجة استعلامك في الوقت الحالي. يرجى المحاولة لاحقاً."
-        else:
-            return (
-                "🤖 المساعد الذكي غير متاح حالياً.\n\n"
-                "للتفعيل الكامل، يرجى:\n"
-                "1. تكوين GROK_API_KEY أو OPENAI_API_KEY\n"
-                "2. أو تشغيل Ollama محلياً مع نموذج DeepSeek\n\n"
-                f"السؤال المطلوب: {prompt[:100]}..."
-            )
+        """
+        Phase 13D: DISABLED — hardcoded Arabic text is never returned as AI output.
+
+        All callers of this method must handle the LLMUnavailableError exception and
+        return a structured error via make_error_response(ErrorCode.LLM_UNAVAILABLE, ...).
+
+        Raising an exception forces the router to build a proper structured error response
+        instead of silently returning fake AI text.
+        """
+        raise LLMUnavailableError(
+            f"All LLM providers unavailable for task_type={task_type.value}. "
+            "Configure GROK_API_KEY or run Ollama locally."
+        )
+
+
+class LLMUnavailableError(Exception):
+    """
+    Phase 13D: raised when ALL LLM providers fail.
+    Routers catch this and return make_error_response(ErrorCode.LLM_UNAVAILABLE, ...).
+    No hardcoded Arabic text is ever returned as AI output.
+    """
+    pass
     
     async def close(self):
         """إغلاق اتصالات HTTP"""

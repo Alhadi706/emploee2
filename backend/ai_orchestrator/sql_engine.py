@@ -86,10 +86,10 @@ class SQLEngine:
             """
             
             rows = await conn.fetch(query)
-            await conn.close()
             
             if not rows:
                 logger.warning("⚠️ لم يتم العثور على جداول في workspace schema")
+                await conn.close()
                 return self._get_fallback_schema()
             
             # تنظيم البيانات حسب الجدول
@@ -105,6 +105,27 @@ class SQLEngine:
                     'nullable': row['is_nullable'] == 'YES'
                 })
             
+            # Phase 12.4B: Sample JSONB keys from assets.properties to teach LLM about Excel fields
+            asset_props_keys = []
+            try:
+                props_rows = await conn.fetch("""
+                    SELECT DISTINCT jsonb_object_keys(properties) as key
+                    FROM workspace.assets
+                    WHERE properties IS NOT NULL
+                      AND deleted_at IS NULL
+                      AND jsonb_typeof(properties) = 'object'
+                    LIMIT 60
+                """)
+                asset_props_keys = [r['key'] for r in props_rows
+                                    if r['key'] not in ('layerId', 'source', '_original_lat', '_original_lon',
+                                                        'asset_type', 'asset_id', 'asset_name', 'status',
+                                                        'health_score', 'installation_date', 'department_owner', 'site_id')]
+                logger.info(f"✅ JSONB properties keys sampled: {asset_props_keys}")
+            except Exception as e:
+                logger.warning(f"⚠️ Failed to sample JSONB keys: {e}")
+            finally:
+                await conn.close()
+            
             # توليد وصف Schema بالعربية
             schema_desc = f"""Database: digital_employees
 Schema: workspace
@@ -119,6 +140,16 @@ Schema: workspace
                     nullable_info = " (nullable)" if col['nullable'] else ""
                     schema_desc += f"   - {col['column']}: {col['type']}{nullable_info}\n"
                 schema_desc += "\n"
+            
+            # Phase 12.4B: Append JSONB property keys discovered from assets.properties
+            if asset_props_keys:
+                schema_desc += f"""\n⚠️ ملاحظة هامة جداً — workspace.assets:
+- عمود 'properties' هو JSONB يحتوي على بيانات المزيد مرفوعة من Excel/CSV
+- للوصول إلى حقل داخل properties: properties->>'field_name'
+- للمقارنة الرقمية: (properties->>'field_name')::numeric
+- الحقول المتوفرة حالياً في properties: {', '.join(asset_props_keys)}
+- مثال: SELECT asset_name, (properties->>'Capacity_Beds')::int as beds FROM workspace.assets WHERE asset_type='ImportedPoint'
+"""
             
             logger.info(f"✅ Schema تم فحصه ديناميكياً: {len(tables)} جداول، {len(rows)} أعمدة")
             
@@ -166,20 +197,22 @@ Schema: workspace
    - hire_date (date): تاريخ التوظيف
    - status (text): الحالة (active, inactive)
 
-3. workspace.assets
-   - id (integer): معرف الأصل
-   - name (text): اسم الأصل
-   - asset_code (text): رمز الأصل
-   - type (text): النوع (road, bridge, building, vehicle)
-   - category (text): الفئة
-   - condition (text): الحالة الفنية (excellent, good, fair, poor)
-   - status (text): الحالة التشغيلية (operational, maintenance, damaged)
-   - purchase_date (date): تاريخ الشراء
-   - purchase_cost (numeric): تكلفة الشراء
-   - latitude (numeric): خط العرض GPS
-   - longitude (numeric): خط الطول GPS
-   - location_name (text): اسم الموقع
-   - project_id (integer): معرف المشروع المرتبط
+3. workspace.assets  ← ⚠️ هذا الجدول الجغرافي GIS (ليس جدول الأصول القديم)
+   - id (uuid): معرف الأصل
+   - project_id (text): معرف المشروع (نص وليس integer)
+   - layer_id (uuid): معرف الطبقة
+   - asset_type (text): نوع الأصل (ImportedPoint, Route, Sensor, Reservoir, Pipeline, Uploaded)
+   - asset_name (text): اسم الأصل
+   - status (text): الحالة (active, inactive)
+   - geometry (geometry): شكل هندسي PostGIS — استخدم ST_AsText() للعرض
+   - properties (jsonb): ⭐ بيانات Excel المرفوعة (مستشفيات، مدارس، إلخ)
+   ⚠️ للوصول لحقول Excel داخل properties: properties->>'ColumnName'
+   ⚠️ للمقارنة الرقمية: (properties->>'ColumnName')::numeric أو ::int
+   ⚠️ لا يوجد: name, type, condition, latitude, longitude, purchase_date هذه الأعمدة غير موجودة!
+   ✅ أمثلة صحيحة:
+     SELECT asset_name, properties->>'Name' as hospital_name, (properties->>'Capacity_Beds')::int as beds FROM workspace.assets WHERE asset_type='ImportedPoint';
+     SELECT SUM((properties->>'Capacity_Beds')::int) as total_beds FROM workspace.assets WHERE asset_type='ImportedPoint' AND deleted_at IS NULL;
+     SELECT COUNT(*) FROM workspace.assets WHERE deleted_at IS NULL;
 
 4. workspace.maintenance_records
    - id (integer): معرف السجل
@@ -243,6 +276,12 @@ Schema: workspace
 10. استخدم ILIKE '%keyword%' للبحث بالعربية
 11. لـ "أول" أو "أقدم": استخدم ORDER BY id ASC أو ORDER BY start_date ASC
 12. لـ "آخر" أو "أحدث": استخدم ORDER BY id DESC أو ORDER BY start_date DESC
+13. ⚠️ workspace.assets يحتوي على عمود 'properties' من نوع JSONB يخزن بيانات Excel:
+    - للوصول لحقل داخل properties: properties->>'ColumnName'
+    - للمقارنة الرقمية: (properties->>'ColumnName')::int أو ::numeric
+    - للبحث النصي: properties->>'ColumnName' ILIKE '%keyword%'
+    - الأعمدة الحقيقية في assets: asset_name, asset_type, status, geometry, properties
+    - ❌ لا يوجد في assets: name, type, condition, latitude, longitude, purchase_date
 
 📊 بنية قاعدة البيانات:
 {self.db_schema_description}
@@ -254,8 +293,10 @@ Schema: workspace
 - "المشاريع في طرابلس" → SELECT * FROM workspace.projects WHERE location_name ILIKE '%طرابلس%';
 - "المشاريع النشطة" → SELECT * FROM workspace.projects WHERE status = 'active';
 - "متوسط رواتب الموظفين" → SELECT AVG(salary) as avg_salary FROM workspace.employees;
-- "اعطيني الاصول" → SELECT name, type, condition FROM workspace.assets ORDER BY id DESC LIMIT 50;
-- "ما هي الاصول واين موقعها" → SELECT name, type, condition, latitude, longitude FROM workspace.assets LIMIT 50;
+- "اعطيني الاصول" → SELECT asset_name, asset_type, status, properties->>'Name' as name FROM workspace.assets WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 50;
+- "ما هي المستشفيات" → SELECT asset_name, properties->>'Name' as hospital_name, (properties->>'Capacity_Beds')::int as beds FROM workspace.assets WHERE asset_type='ImportedPoint' AND deleted_at IS NULL;
+- "كم عدد الأسرّة في المستشفيات" → SELECT SUM((properties->>'Capacity_Beds')::int) as total_beds, COUNT(*) as hospital_count FROM workspace.assets WHERE asset_type='ImportedPoint' AND deleted_at IS NULL AND properties->>'Capacity_Beds' IS NOT NULL;
+- "ما هي الاصول واين موقعها" → SELECT asset_name, asset_type, ST_AsText(geometry) as location FROM workspace.assets WHERE deleted_at IS NULL LIMIT 50;
 - "أحدث المشاريع" → SELECT * FROM workspace.projects ORDER BY start_date DESC LIMIT 10;
 
 ❌ أخطاء شائعة يجب تجنبها:

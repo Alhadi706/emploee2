@@ -81,61 +81,91 @@ class SpatialQueries:
         lon: float,
         asset_type: Optional[str] = None,
         limit: int = 5,
-        max_distance_km: Optional[float] = None
+        max_distance_km: Optional[float] = None,
+        project_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        البحث عن أقرب الأصول
-        
-        Args:
-            lat, lon: إحداثيات نقطة البحث
-            asset_type: نوع الأصل (اختياري)
-            limit: عدد النتائج
-            max_distance_km: مسافة قصوى (كم)
-        
-        Returns:
-            List of assets with distances
+        البحث عن أقرب الأصول باستخدام PostGIS الحقيقي.
+        Phase 8: استبدال mock بتنفيذ حقيقي عبر geometry(4326).
         """
-        logger.info(f"🔍 Finding nearest assets to ({lat}, {lon})")
-        
-        # Build query
-        query = f"""
-            SELECT 
-                asset_id,
-                asset_name,
-                asset_type,
-                location_name,
-                latitude,
-                longitude,
-                health_score,
-                status,
-                ST_Distance(
-                    ST_GeogFromText('POINT({lon} {lat})'),
-                    ST_GeogFromText(CONCAT('POINT(', longitude, ' ', latitude, ')'))
-                ) / 1000.0 AS distance_km
-            FROM workspace.assets
-            WHERE latitude IS NOT NULL 
-              AND longitude IS NOT NULL
-        """
-        
-        # Add filters
-        if asset_type:
-            query += f" AND asset_type = '{asset_type}'"
-        
-        if max_distance_km:
-            query += f"""
-                AND ST_Distance(
-                    ST_GeogFromText('POINT({lon} {lat})'),
-                    ST_GeogFromText(CONCAT('POINT(', longitude, ' ', latitude, ')'))
-                ) / 1000.0 <= {max_distance_km}
+        logger.info(f"🔍 [SPATIAL] find_nearest_assets ({lat}, {lon}), type={asset_type}, project={project_id}, tenant={tenant_id}")
+
+        if not self.db_pool:
+            logger.warning("⚠️ [SPATIAL] db_pool غير متاح — إعادة قائمة فارغة")
+            return []
+
+        if not tenant_id:
+            logger.warning("⚠️ [SPATIAL] tenant_id مفقود — منع الاستعلام لحماية العزل")
+            return []
+
+        try:
+            # بناء استعلام PostGIS الحقيقي باستخدام عمود geometry(4326)
+            # الأعمدة المتاحة في workspace.assets:
+            #   id, asset_id, asset_type, asset_name, status, health_score,
+            #   geometry(Geometry,4326), properties, project_id, site_id
+            conditions = [
+                "geometry IS NOT NULL",
+                "deleted_at IS NULL",
+                "ST_GeometryType(geometry) = 'ST_Point'",
+            ]
+            args: List[Any] = [lon, lat]  # $1=lon, $2=lat للـ ST_MakePoint
+
+            args.append(tenant_id)
+            conditions.append(f"tenant_id = ${len(args)}")
+
+            if project_id:
+                args.append(project_id)
+                conditions.append(f"project_id = ${len(args)}")
+
+            if asset_type:
+                args.append(asset_type)
+                conditions.append(f"asset_type ILIKE ${len(args)}")
+
+            if max_distance_km is not None:
+                args.append(max_distance_km * 1000)
+                conditions.append(
+                    f"ST_Distance(geometry::geography, ST_SetSRID(ST_MakePoint($1,$2),4326)::geography) <= ${len(args)}"
+                )
+
+            args.append(limit)
+            limit_param = f"${len(args)}"
+
+            where_clause = " AND ".join(conditions)
+
+            sql = f"""
+                SELECT
+                    COALESCE(asset_id, id::text)    AS asset_id,
+                    COALESCE(asset_name, 'غير محدد') AS asset_name,
+                    COALESCE(asset_type, 'unknown')  AS asset_type,
+                    status,
+                    health_score,
+                    project_id,
+                    ST_Y(geometry::geometry)         AS latitude,
+                    ST_X(geometry::geometry)         AS longitude,
+                    ROUND((
+                        ST_Distance(
+                            geometry::geography,
+                            ST_SetSRID(ST_MakePoint($1,$2),4326)::geography
+                        ) / 1000.0
+                    )::numeric, 3)                   AS distance_km
+                FROM workspace.assets
+                WHERE {where_clause}
+                ORDER BY distance_km ASC
+                LIMIT {limit_param}
             """
-        
-        query += f" ORDER BY distance_km ASC LIMIT {limit};"
-        
-        # Execute (placeholder - would use db_pool)
-        logger.debug(f"Query: {query[:200]}...")
-        
-        # Mock results for now
-        return self._mock_nearest_assets(lat, lon, limit)
+
+            async with self.db_pool.acquire() as conn:
+                rows = await conn.fetch(sql, *args)
+
+            results = [dict(r) for r in rows]
+            logger.info(f"✅ [SPATIAL] found {len(results)} nearest assets")
+            return results
+
+        except Exception as e:
+            logger.error(f"❌ [SPATIAL] find_nearest_assets SQL failed: {e}")
+            return []
+
     
     async def find_assets_within_radius(
         self,

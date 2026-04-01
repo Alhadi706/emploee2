@@ -392,6 +392,12 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "description": "AI learning, FAQ detection, response improvement"
         },
         {
+            "name": "Institutional Policy Memory",
+            "import_path": "routers.policy_router",
+            "router_var": "router",
+            "description": "PHASE POLICY-MEM — approved procedures, versioned policy answers, usage reporting"
+        },
+        {
             "name": "AI Memory System",
             "import_path": "memory_api",
             "router_var": "router",

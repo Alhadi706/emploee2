@@ -78,11 +78,30 @@ class UserQuery(BaseModel):
 
 
 class AskRequest(BaseModel):
-    """Main ask endpoint request model"""
+    """
+    Main ask endpoint request model — Phase 2A: GIS context fields added
+
+    يقبل هذا الـ endpoint الآن حقول GIS الصريحة بجانب حقل context العام.
+    الأولوية: حقل صريح على مستوى أعلى → حقل داخل context dict.
+    """
     question: str
     user_id: str
     employee_type: Optional[str] = "generic"
-    context: Optional[Dict[str, Any]] = {}
+    context: Optional[Dict[str, Any]] = None  # generic passthrough أو context dict
+
+    # Phase 2A: حقول GIS الصريحة — تُمرَّر للدماغ دون فقدان
+    project_id: Optional[str] = None
+    project_name: Optional[str] = None
+    site_id: Optional[str] = None
+    layer_id: Optional[str] = None
+    layer_name: Optional[str] = None
+    map_bounds: Optional[Dict[str, Any]] = None
+    editing_state: Optional[str] = None
+    visible_layers: Optional[List[str]] = None
+    feature_count: Optional[int] = None
+    last_user_actions: Optional[List[str]] = None
+    module: Optional[str] = None
+    location: Optional[Dict[str, float]] = None
 
 
 class DigitalEmployeeResponse(BaseModel):
@@ -96,12 +115,20 @@ class DigitalEmployeeResponse(BaseModel):
 
 
 class AskResponse(BaseModel):
-    """Main ask endpoint response model"""
-    answer: str
-    mode: str
-    confidence: float
-    metadata: Dict[str, Any]
+    """Main ask endpoint response model — Phase 13D: structured contract with error field"""
+    answer: Optional[str] = None   # Phase 13D: None in error cases (no hardcoded text)
+    mode: str = "unknown"
+    confidence: float = 0.0
+    metadata: Dict[str, Any] = {}
     suggestions: Optional[List[str]] = None
+    # Phase 12: unified response contract — no channel strips these
+    response: Optional[str] = None          # alias of answer for gateway compat
+    decision: Optional[Dict[str, Any]] = None    # Phase 10: grounded decision
+    prediction: Optional[Dict[str, Any]] = None  # Phase 11A: trend prediction
+    simulation: Optional[Dict[str, Any]] = None  # Phase 11B: scenario simulation
+    map_actions: Optional[List[Dict[str, Any]]] = None  # map commands
+    # Phase 13D: structured error — replaces all hardcoded fallback text
+    error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
 
 
 class FeedbackRequest(BaseModel):
@@ -181,170 +208,127 @@ async def chat_endpoint(query: UserQuery):
 
 
 @router.post("/ask", response_model=AskResponse)
-async def ask_endpoint(request: AskRequest):
+async def ask_endpoint(request: AskRequest, http_request: Request = None):
     """
-    INTELLIGENT AI ASSISTANT ENDPOINT V3.0 (Orchestrated)
-    
-    NEW: Uses centralized AI Orchestrator for all operations
-    
-    Architecture:
-    1. Question → Intent Detection → Task Planning → Execution → Synthesis
-    2. Unified response format across all tools
-    3. Comprehensive error handling
-    
-    Flow:
-        User Request
-        → AI Orchestrator (NEW)
-          → Intent Engine
-          → Task Planner
-          → Execution Engine
-          → Response Synthesis
-        → Unified Response
-    
+    AI endpoint — Phase 1B: routes through brain_gateway_internal()
+    Phase 12: X-Tenant-ID extracted from header; full response contract returned.
+
     Backward compatible with V2.0 API format.
+
+    Flow:
+        User Request → normalize_from_ai_router()
+                     → brain_gateway_internal()
+                     → orchestrator → engines → LLM synthesis → response
     """
     try:
-        # Import AI Orchestrator (NEW - centralized layer)
-        try:
-            from ai_orchestrator import get_orchestrator
-            from db import get_pool
-            from ai_model_router import AIModelRouter
-            
-            ORCHESTRATOR_AVAILABLE = True
-        except ImportError as e:
-            ORCHESTRATOR_AVAILABLE = False
-            logger.warning(f"⚠️ AI Orchestrator not available: {e}, using legacy fallback")
-        
-        logger.info(f"🤖 [AI_ROUTER_V3] Question from user {request.user_id}: {request.question[:100]}")
-        logger.info(f"📊 [AI_ROUTER_V3] Request context: {request.context}")
-        logger.info(f"👤 [AI_ROUTER_V3] Employee type: {request.employee_type}")
-        
-        # NEW: Use AI Orchestrator (centralized coordination)
-        if ORCHESTRATOR_AVAILABLE:
-            logger.info("🎭 [AI_ROUTER_V3] Using AI Orchestrator (NEW)")
-            
-            pool = get_pool()
-            llm_router = AIModelRouter()
-            
-            orchestrator = get_orchestrator(db_pool=pool, llm_router=llm_router)
-            
-            # Process through orchestrator
-            logger.info(f"⚙️ [AI_ROUTER_V3] Processing through orchestrator...")
-            start_time = time.time()
-            result = await orchestrator.process(
-                question=request.question,
-                user_id=request.user_id,
-                context=request.context or {}
+        from brain_gateway_internal import normalize_from_ai_router, brain_gateway_internal
+
+        # Phase 12: extract tenant_id from header (required by gateway)
+        tenant_id = None
+        if http_request is not None:
+            tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
             )
-            processing_time = (time.time() - start_time) * 1000
-            logger.info(f"✅ [AI_ROUTER_V3] Orchestrator completed in {processing_time:.2f}ms")
-            logger.info(f"📤 [AI_ROUTER_V3] Response type: {result.get('metadata', {}).get('response_type')}")
-            logger.info(f"🔧 [AI_ROUTER_V3] Tools used: {result.get('metadata', {}).get('tools_used', [])}")
-            
-            # Map orchestrator response to API response format
+
+        logger.info(f"🤖 [/ask] question from user={request.user_id}: {request.question[:80]}")
+
+        request_data = {
+            "question":      request.question,
+            "user_id":       str(request.user_id or "api_user"),
+            "employee_type": request.employee_type,
+            "context":       request.context,
+            "channel":       "web",
+            "tenant_id":     tenant_id,
+            # Phase 2A: حقول GIS الصريحة — أولوية على context dict
+            "project_id":    request.project_id or (request.context or {}).get("project_id"),
+            "project_name":  request.project_name or (request.context or {}).get("project_name"),
+            "site_id":       request.site_id or (request.context or {}).get("site_id"),
+            "layer_id":      request.layer_id or (request.context or {}).get("layer_id"),
+            "layer_name":    request.layer_name or (request.context or {}).get("layer_name"),
+            "map_bounds":    request.map_bounds or (request.context or {}).get("map_bounds"),
+            "editing_state": request.editing_state or (request.context or {}).get("editing_state"),
+            "visible_layers": request.visible_layers or (request.context or {}).get("visible_layers", []),
+            "feature_count": request.feature_count or (request.context or {}).get("feature_count"),
+            "last_user_actions": request.last_user_actions or (request.context or {}).get("last_user_actions", []),
+            "module":        request.module or (request.context or {}).get("module"),
+            "location":      request.location or (request.context or {}).get("location"),
+        }
+        norm = normalize_from_ai_router(request_data)
+
+        result = await brain_gateway_internal(norm)
+
+        # Phase 13D: extract response text — None means no text (not a hardcoded fallback)
+        from ai_orchestrator.response_contract import extract_brain_response, ErrorCode
+        meta = result.get("metadata", {})
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
+        )
+        answer_text = extract_brain_response(result)
+        if answer_text is None:
+            # Phase 13D: structured error — no hardcoded Arabic fallback
             return {
-                "answer": result.get("response", "عذراً، لم أتمكن من معالجة السؤال"),
-                "mode": result.get("mode", result.get("metadata", {}).get("llm_provider", "orchestrator")),
-                "confidence": result.get("confidence", result.get("metadata", {}).get("confidence", 0.8)),
+                "answer":   None,
+                "response": None,
+                "mode":     "error",
+                "confidence": 0.0,
                 "metadata": {
-                    "user_id": request.user_id,
-                    "employee_type": request.employee_type,
-                    "architecture": "orchestrator_v3",
-                    "intent": result.get("metadata", {}).get("intent"),
-                    "tools_used": result.get("metadata", {}).get("tools_used", []),
-                    "processing_time_ms": result.get("metadata", {}).get("processing_time_ms", 0),
-                    "actions": result.get("actions", []),
-                    "map_commands": result.get("map_commands", []),
-                    "llm_provider": result.get("llm_provider", result.get("metadata", {}).get("llm_provider")),
-                    "mode": result.get("mode", "unknown"),
-                    **result.get("metadata", {})
+                    "user_id":         request.user_id,
+                    "architecture":    "brain_gateway_v1b",
                 },
-                "suggestions": [
-                    "كم عदد المشاريع؟",
-                    "ما هي الأصول الحرجة؟",
-                    "أعمال الصيانة العاجلة",
-                    "إحصائيات النظام"
-                ]
-            }
-        
-        # FALLBACK: Legacy routing (backward compatibility)
-        else:
-            logger.info("📋 Using legacy routing (fallback)")
-            try:
-                from llm_intelligent_router import route_with_llm
-                from db import get_pool
-                
-                pool = get_pool()
-                result = await route_with_llm(
-                    question=request.question,
-                    user_id=request.user_id,
-                    db_pool=pool,
-                    context=request.context
-                )
-            except ImportError:
-                from intelligent_query_router import route_intelligent_query
-                from db import get_pool
-                
-                pool = get_pool()
-                result = await route_intelligent_query(
-                    question=request.question,
-                    user_id=request.user_id,
-                    db_pool=pool
-                )
-            
-            # Format legacy response
-            return {
-                "answer": result.get("answer", "عذراً، لم أتمكن من معالجة السؤال"),
-                "mode": result.get("llm_provider", result.get("intent", "legacy")),
-                "confidence": result.get("confidence", 0.7),
-                "metadata": {
-                    "user_id": request.user_id,
-                    "employee_type": request.employee_type,
-                    "architecture": "legacy",
-                    "tool_used": result.get("tool_used"),
-                    "processing_time_ms": result.get("processing_time_ms", 0),
-                    "llm_provider": result.get("llm_provider", "none"),
-                    **result.get("metadata", {})
+                "error": {
+                    "code":    ErrorCode.LLM_EMPTY_OUTPUT.value,
+                    "message": "brain_gateway returned no response text",
+                    "details": {"result_keys": list(result.keys())},
                 },
-                "suggestions": [
-                    "كم عدد المشاريع؟",
-                    "ما هي الأصول الحرجة؟",
-                    "أعمال الصيانة العاجلة",
-                    "إحصائيات النظام"
-                ]
+                "suggestions": None,
+                "decision":    None,
+                "prediction":  None,
+                "simulation":  None,
+                "map_actions": None,
             }
-        
-    except ImportError as e:
-        logger.error(f"❌ [AI_ROUTER] Missing dependency: {e}")
-        
-        # Fallback to basic response
         return {
-            "answer": "🤖 **مساعد الذكاء الرقمي**\n\n"
-                     "يمكنني مساعدتك في:\n"
-                     "• الاستعلام عن المشاريع والأصول\n"
-                     "• تحليل المخاطر والصيانة\n"
-                     "• إحصائيات النظام\n\n"
-                     "فقط اسألني!",
-            "mode": "fallback",
-            "confidence": 0.5,
+            "answer": answer_text,
+            "response": answer_text,  # Phase 12: unified field
+            "mode": meta.get("llm_provider", "orchestrator"),
+            "confidence": result.get("confidence", meta.get("confidence", 0.8)),
             "metadata": {
-                "error": str(e),
-                "user_id": request.user_id,
-                "employee_type": request.employee_type
+                "user_id":             request.user_id,
+                "employee_type":       request.employee_type,
+                "architecture":        "brain_gateway_v1b",
+                "intent":              meta.get("intent"),
+                "tools_used":          meta.get("tools_used", []),
+                "processing_time_ms":  meta.get("processing_time_ms", 0),
+                "actions":             result.get("actions", []),
+                "map_commands":        result.get("map_commands", []),
+                "llm_provider":        meta.get("llm_provider"),
+                "source_endpoint":     meta.get("source_endpoint"),
+                "request_id":          meta.get("request_id"),
+                **{k: v for k, v in meta.items() if k not in ("tools_used", "processing_time_ms", "llm_provider", "source_endpoint", "request_id", "intent")},
             },
             "suggestions": [
                 "كم عدد المشاريع؟",
                 "ما هي الأصول الحرجة؟",
-                "أعمال الصيانة العاجلة"
-            ]
+                "أعمال الصيانة العاجلة",
+                "إحصائيات النظام",
+            ],
+            # Phase 12: full contract — never stripped
+            "decision":    result.get("decision"),
+            "prediction":  result.get("prediction"),
+            "simulation":  result.get("simulation"),
+            "map_actions": map_actions,
         }
-        
+
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ [AI_ROUTER] Error in ask endpoint: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error processing question: {str(e)}"
-        )
+        logger.error(f"❌ [/ask] error: {e}")
+        raise HTTPException(status_code=500, detail=f"Error processing question: {str(e)}")
 
 
 @router.post("/api/feedback", response_model=FeedbackResponse)
@@ -402,54 +386,65 @@ async def submit_feedback(request: FeedbackRequest):
         )
 
 
-@router.post("/api/executive/chat", response_model=ExecutiveChatResponse)
-async def executive_chat(request: ExecutiveChatRequest):
+@router.post("/api/executive/chat")
+async def executive_chat(request: ExecutiveChatRequest, http_request: Request):
     """
-    EXECUTIVE PARTNER v2.0 - Conversational AI
-    
-    Transforms brain from "answering machine" to "executive partner"
-    
-    Features:
-    - Understands context (emotions, roles, conversation flow)
-    - Executes real commands (add projects, send reports)
-    - Talks naturally (not robotic!)
-    - Remembers conversations
-    - Suggests next steps intelligently
-    
-    Example:
-        Request: "مرحبا!"
-        Response: "أهلاً! شلون أقدر أساعدك اليوم؟ 🤝"
-        
-        Request: "أضف مشروع اسمه مستشفى طرابلس في الهضبة"
-        Response: "✅ تمت إضافة المشروع. حمّلت له 5 طبقات افتراضية"
-    
-    Returns:
-        ExecutiveChatResponse with natural message + context + execution result
+    EXECUTIVE PARTNER — Phase 12: redirected to brain_gateway_internal.
+
+    All conversational AI MUST pass through brain_gateway_internal.
+    Returns full response contract: response, decision, prediction, simulation, metadata, map_actions.
     """
-    from main import EXECUTIVE_PARTNER_ENABLED, executive_partner
-    
-    if not EXECUTIVE_PARTNER_ENABLED or executive_partner is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Executive Partner not available. Check system configuration."
-        )
-    
     try:
-        # Call Executive Partner
-        response = await executive_partner.chat(
-            message=request.message,
-            user_id=request.user_id,
-            session_data=request.session_data
+        from brain_gateway_internal import normalize_from_ai_router, brain_gateway_internal
+
+        # Phase 12: require X-Tenant-ID
+        tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
+            )
+
+        logger.info(f"🤖 [/api/executive/chat] Phase 12: routing through brain_gateway_internal. message={request.message[:80]}")
+
+        request_data = {
+            "question":  request.message,
+            "user_id":   str(request.user_id or "api_user"),
+            "tenant_id": tenant_id,
+            "channel":   "web",
+            "context":   request.session_data or {},
+        }
+        norm = normalize_from_ai_router(request_data)
+        result = await brain_gateway_internal(norm)
+
+        meta = result.get("metadata", {})
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
         )
-        
-        return ExecutiveChatResponse(**response)
-        
+        return {
+            # ExecutiveChatResponse-compatible fields
+            "message":          result.get("response", ""),
+            "context":          {"request_id": meta.get("request_id"), "channel": meta.get("channel")},
+            "executed":         True,
+            "execution_result": None,
+            "suggestions":      [],
+            # Phase 12: full contract
+            "response":     result.get("response", ""),
+            "decision":     result.get("decision"),
+            "prediction":   result.get("prediction"),
+            "simulation":   result.get("simulation"),
+            "map_actions":  map_actions,
+            "metadata":     meta,
+        }
+
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ Executive chat error: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error in executive chat: {str(e)}"
-        )
+        logger.error(f"❌ [/api/executive/chat] error: {e}")
+        raise HTTPException(status_code=500, detail=f"Error in executive chat: {str(e)}")
 
 
 @router.get("/api/executive/stats")
@@ -521,61 +516,25 @@ class AnalyticsQueryResponse(BaseModel):
 @router.post("/ai/query", response_model=AnalyticsQueryResponse)
 async def ai_analytics_query(request: Request, query_request: AnalyticsQueryRequest):
     """
-    🤖 AI-Powered Analytics Query Endpoint (READ-ONLY)
-    
-    Ask questions about your projects, datasets, and assets using natural language.
-    The AI maps your question to predefined database queries.
-    
-    **PHASE 4: This endpoint is READ-ONLY and all queries are audited.**
-    
-    Examples:
-    - "Show project 1 summary"
-    - "What are the top projects?"
-    - "Show recent uploads"
-    - "كل المشاريع" (Show all projects in Arabic)
+    DISABLED — Phase 12 Security Enforcement.
+
+    هذا الـ endpoint أُغلق نهائياً لأنه يتجاوز brain_gateway_internal:
+    - كان يستدعي execute_ai_query مباشرةً (bypass كامل).
+    - لا يمر عبر orchestrator أو أي طبقة حماية.
+    - يُعيد 410 Gone دائماً.
+
+    الحل البديل: استخدم POST /api/v1/ask مع سؤالك الطبيعي.
     """
-    if not AI_QUERY_ENABLED:
-        raise HTTPException(
-            status_code=503,
-            detail="AI Query Service not available. Check system configuration."
-        )
-    
-    try:
-        pool = get_pool()
-        
-        # Build context
-        context = {
-            "user_id": query_request.user_id,
-            "project_id": query_request.project_id
-        }
-        
-        # Execute query
-        response = await execute_ai_query(pool, query_request.question, context)
-        
-        # PHASE 4: Audit the AI query
-        await audit_ai_query(request, query_request.question, response)
-        
-        # Format as text if requested
-        formatted_text = None
-        if query_request.format == "text":
-            formatted_text = format_response_as_text(response)
-        
-        return AnalyticsQueryResponse(
-            status=response["status"],
-            question=response["question"],
-            pattern=response.get("pattern"),
-            description=response.get("description"),
-            data=response.get("data"),
-            record_count=response.get("record_count", 0),
-            formatted_text=formatted_text
-        )
-    
-    except Exception as e:
-        logger.error(f"❌ AI query error: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error executing AI query: {str(e)}"
-        )
+    logger.warning(
+        f"⛔ [PHASE12] محاولة وصول إلى /ai/query المغلق — question={str(query_request.question)[:80]}"
+    )
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "هذا الـ endpoint مغلق (Phase 12 — AI Channel Unification). "
+            "استخدم POST /api/v1/ask لإجراء استعلاماتك."
+        ),
+    )
 
 
 @router.get("/ai/available-queries")

@@ -146,10 +146,10 @@ async def submit_manual_feature(
         }
     
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail={"error": str(e), "grounded": False, "features_inserted": 0})
     except Exception as e:
         logger.error(f"❌ Manual ingestion failed: {e}")
-        raise HTTPException(status_code=500, detail="Ingestion failed")
+        raise HTTPException(status_code=500, detail={"error": str(e), "grounded": False, "features_inserted": 0, "source": "ingestion_router.manual"})
 
 
 @router.post("/ingestion/file", dependencies=[Depends(require_write_access)])
@@ -272,10 +272,10 @@ async def upload_file_for_ingestion(
         }
     
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail={"error": str(e), "grounded": False, "features_inserted": 0})
     except Exception as e:
         logger.error(f"❌ File ingestion failed for {filename}: {e}")
-        raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
+        raise HTTPException(status_code=500, detail={"error": str(e), "grounded": False, "features_inserted": 0, "filename": filename, "source": "ingestion_router.file"})
 
 
 @router.get("/ingestion/history")

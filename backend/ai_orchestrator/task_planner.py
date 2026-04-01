@@ -115,8 +115,19 @@ class TaskPlanner:
         elif intent.intent_type == IntentType.ACTION:
             return self._plan_action(intent, context)
         
+        # ── PHASE 13: New intent types ──────────────────────────────
+        elif intent.intent_type == IntentType.SPATIAL:
+            return self._plan_spatial(intent, context)
+        
+        elif intent.intent_type == IntentType.TWIN:
+            return self._plan_twin(intent, context)
+        
+        elif intent.intent_type == IntentType.ANOMALY:
+            return self._plan_anomaly(intent, context)
+        
         else:
-            return self._plan_unknown(intent)
+            # UNKNOWN → route to LLM for decision making (PHASE 13)
+            return self._plan_llm_decision(intent)
     
     def _plan_greeting(self) -> ExecutionPlan:
         """خطة للرد على التحيات"""
@@ -149,19 +160,33 @@ class TaskPlanner:
     
     def _plan_query(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
         """خطة لاستعلام البيانات"""
-        
+
+        # ── Phase 3: inject context-enriched asset_type into parameters ────
+        # execution_engine._query_assets merges parameters["entities"] into
+        # the ent dict it sends to smart_router — this is the zero-touch bridge.
+        def _inject_asset_type(params: Dict[str, Any]) -> Dict[str, Any]:
+            asset_type = intent.entities.get("asset_type")
+            if asset_type:
+                if "entities" not in params:
+                    params["entities"] = {}
+                params["entities"]["asset_type_semantic"] = asset_type
+                logger.info(f"📋 [PLANNER] Injected asset_type_semantic={asset_type}")
+            return params
+
         # Simple single-tool query
         if len(intent.suggested_tools) == 1:
             tool_name = intent.suggested_tools[0]
             tool = self.tool_registry.get_tool(tool_name)
-            
+
             if not tool:
                 logger.error(f"❌ Tool not found: {tool_name}")
                 return self._plan_unknown(intent)
-            
+
             # Extract parameters from entities
             parameters = self._extract_parameters(intent.entities, tool)
-            
+            # Phase 3: carry context-enriched asset_type downstream
+            parameters = _inject_asset_type(parameters)
+
             return ExecutionPlan(
                 strategy=ExecutionStrategy.SINGLE,
                 steps=[
@@ -173,10 +198,12 @@ class TaskPlanner:
                 ],
                 metadata={
                     "response_type": "query",
-                    "target": intent.entities.get("target", "data")
+                    "target": intent.entities.get("target", "data"),
+                    "asset_type": intent.entities.get("asset_type"),
+                    "context_enriched": intent.metadata.get("context_enriched", False),
                 }
             )
-        
+
         # Multiple tools - sequential execution
         elif len(intent.suggested_tools) > 1:
             steps = []
@@ -184,18 +211,21 @@ class TaskPlanner:
                 tool = self.tool_registry.get_tool(tool_name)
                 if tool:
                     parameters = self._extract_parameters(intent.entities, tool)
+                    # Phase 3: carry context-enriched asset_type for each step
+                    parameters = _inject_asset_type(parameters)
                     steps.append(TaskStep(
                         tool_name=tool_name,
                         parameters=parameters,
                         output_key=f"result_{i}"
                     ))
-            
+
             return ExecutionPlan(
                 strategy=ExecutionStrategy.SEQUENTIAL,
                 steps=steps,
                 metadata={
                     "response_type": "query",
-                    "multi_tool": True
+                    "multi_tool": True,
+                    "asset_type": intent.entities.get("asset_type"),
                 }
             )
         
@@ -297,33 +327,118 @@ class TaskPlanner:
         )
     
     def _plan_unknown(self, intent: Intent) -> ExecutionPlan:
-        """خطة للنوايا غير المعروفة"""
+        """خطة للنوايا غير المعروفة — legacy fallback"""
+        return self._plan_llm_decision(intent)
+    
+    def _plan_llm_decision(self, intent: Intent) -> ExecutionPlan:
+        """
+        PHASE 13: LLM decides which engines to call.
+        Routes to llm_decide tool which uses COMPLEX_REASONING.
+        """
+        entities = intent.entities or {}
+        entities["question"] = entities.get("question", "")
         return ExecutionPlan(
             strategy=ExecutionStrategy.SINGLE,
-            steps=[],
+            steps=[
+                TaskStep(
+                    tool_name="llm_decide",
+                    parameters=entities,
+                    output_key="llm_decision"
+                )
+            ],
             metadata={
-                "response_type": "unknown",
-                "requires_llm": True,  # Fallback to LLM for complex queries
+                "response_type": "llm_decision",
+                "requires_llm": True,
                 "original_intent": intent.to_dict()
+            }
+        )
+    
+    def _plan_spatial(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
+        """PHASE 13: Plan for spatial GIS operations"""
+        tools = intent.suggested_tools or ["spatial_buffer"]
+        tool_name = tools[0]
+        entities = intent.entities or {}
+        return ExecutionPlan(
+            strategy=ExecutionStrategy.SINGLE,
+            steps=[
+                TaskStep(
+                    tool_name=tool_name,
+                    parameters={**entities, "question": entities.get("question", "")},
+                    output_key="spatial_result"
+                )
+            ],
+            metadata={
+                "response_type": "spatial",
+                "operation": entities.get("operation", "spatial"),
+                "map_action": entities.get("action", "spatial")
+            }
+        )
+    
+    def _plan_twin(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
+        """PHASE 13: Plan for Digital Twin operations"""
+        tools = intent.suggested_tools or ["digital_twin_health"]
+        entities = intent.entities or {}
+        return ExecutionPlan(
+            strategy=ExecutionStrategy.SINGLE,
+            steps=[
+                TaskStep(
+                    tool_name=tools[0],
+                    parameters={**entities, "question": entities.get("question", "")},
+                    output_key="twin_result"
+                )
+            ],
+            metadata={
+                "response_type": "digital_twin",
+                "operation": entities.get("operation", "health_check")
+            }
+        )
+    
+    def _plan_anomaly(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
+        """PHASE 13: Plan for Anomaly/Risk detection"""
+        tools = intent.suggested_tools or ["risk_assessment"]
+        entities = intent.entities or {}
+        # Run risk + early warning together
+        steps = [
+            TaskStep(
+                tool_name=tools[0],
+                parameters={**entities, "question": entities.get("question", "")},
+                output_key="risk_result"
+            )
+        ]
+        if len(tools) > 1:
+            steps.append(TaskStep(
+                tool_name=tools[1],
+                parameters={**entities, "question": entities.get("question", "")},
+                output_key="warning_result"
+            ))
+        return ExecutionPlan(
+            strategy=ExecutionStrategy.SEQUENTIAL if len(steps) > 1 else ExecutionStrategy.SINGLE,
+            steps=steps,
+            metadata={
+                "response_type": "anomaly_risk",
+                "operation": entities.get("operation", "risk_analysis")
             }
         )
     
     def _extract_parameters(self, entities: Dict[str, Any], tool: Optional[Tool]) -> Dict[str, Any]:
         """استخراج معاملات الأداة من الكيانات المستخرجة"""
         if not tool:
-            return {}
-        
+            return dict(entities) if entities else {}
+
         parameters = {}
-        
+
         # Map entities to tool parameters
         for param_name, param_spec in tool.parameters.items():
-            # Check if entity matches parameter name
             if param_name in entities:
                 parameters[param_name] = entities[param_name]
-            # Use default if available
             elif "default" in param_spec:
                 parameters[param_name] = param_spec["default"]
-        
+
+        # Always carry key context fields that tools may not declare explicitly
+        for key in ("question", "query_type", "asset_type", "condition", "status", "target"):
+            if key in entities and key not in parameters:
+                parameters[key] = entities[key]
+
         return parameters
 
 

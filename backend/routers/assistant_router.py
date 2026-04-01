@@ -112,84 +112,69 @@ async def chat_with_assistant(
     data: ChatRequest
 ):
     """
-    💬 **Context-Aware Chat** (All authenticated users)
-    
-    Have a conversation with the digital assistant.
-    The assistant remembers your context (last project, assets, topics).
-    
-    **Features:**
-    - Maintains conversation history
-    - Remembers recent projects and assets
-    - Can propose actions based on context
-    
-    **Returns:**
-    - Assistant's response
-    - Optional: Action proposals if assistant suggests something
-    
-    **Note:** Assistant can propose actions but NEVER executes without approval
+    Phase 12: redirected to brain_gateway_internal.
+
+    كان يستدعي _generate_assistant_response محلياً — الآن يمر عبر القناة الموحدة.
+    يُعيد الاستجابة الكاملة: response, decision, prediction, simulation, metadata, map_actions.
     """
-    pool = get_pool()
-    user_id = get_user_id_from_request(request)
-    
     try:
-        # Get user context
-        context = await get_user_context(pool, user_id)
-        
-        # Update context with current conversation
-        await update_user_context(
-            pool=pool,
-            user_id=user_id,
-            last_project_id=data.project_id if data.project_id else context.get('last_project_id'),
-            last_asset_id=data.asset_id if data.asset_id else context.get('last_asset_id'),
-            add_conversation={
-                "role": "user",
-                "message": data.message,
-                "timestamp": "now",
-                "project_id": data.project_id,
-                "asset_id": data.asset_id
-            }
+        from brain_gateway_internal import normalize_from_hybrid_ai_router, brain_gateway_internal
+
+        # Phase 12: require X-Tenant-ID
+        tenant_id = request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
+            )
+
+        user_id = get_user_id_from_request(request)
+        logger.info(f"💬 [/assistant/chat] Phase 12: routing through gateway. user={user_id} msg={data.message[:80]}")
+
+        request_data = {
+            "question":  data.message,
+            "user_id":   user_id,
+            "tenant_id": tenant_id,
+            "channel":   "web",
+            "context":   {
+                "project_id": data.project_id if hasattr(data, "project_id") else None,
+                "asset_id":   data.asset_id if hasattr(data, "asset_id") else None,
+            },
+        }
+        norm = normalize_from_hybrid_ai_router(request_data)
+        result = await brain_gateway_internal(norm)
+
+        meta = result.get("metadata", {})
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
         )
-        
-        # Simple AI response logic (can be enhanced with LLM)
-        response = _generate_assistant_response(data.message, context)
-        
-        # Update context with assistant response
-        await update_user_context(
-            pool=pool,
-            user_id=user_id,
-            add_conversation={
-                "role": "assistant",
-                "message": response["message"],
-                "timestamp": "now"
-            }
-        )
-        
-        # Log interaction
-        user_role = await get_user_role(pool, user_id)
-        await log_action(
-            pool=pool,
-            user_id=user_id,
-            action_type=GovActionType.AI_QUERY,
-            endpoint="/assistant/chat",
-            method="POST",
-            user_role=user_role,
-            request_body={"message": data.message[:100]},
-            response_status=200
-        )
-        
         return {
             "success": True,
-            "response": response["message"],
-            "context": {
-                "last_project_id": context.get('last_project_id'),
-                "last_asset_id": context.get('last_asset_id'),
-                "conversation_count": len(context.get('conversation_history', []))
+            "response": result.get("response", ""),
+            "decision": result.get("decision"),
+            "prediction": result.get("prediction"),
+            "simulation": result.get("simulation"),
+            "map_actions": map_actions,
+            "metadata": {
+                "request_id":   meta.get("request_id"),
+                "channel":      meta.get("channel"),
+                "gateway":      meta.get("gateway"),
+                "orchestrator": True,
             },
-            "suggested_actions": response.get("suggested_actions", [])
+            "context": {
+                "last_project_id": request_data["context"].get("project_id"),
+                "last_asset_id":   request_data["context"].get("asset_id"),
+            },
+            "suggested_actions": [],
         }
-    
+
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ Chat failed: {e}")
+        logger.error(f"❌ Chat (gateway) failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -697,78 +682,21 @@ async def get_assistant_info():
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# AI RESPONSE GENERATION (SIMPLE LOGIC)
+# LEGACY: AI RESPONSE GENERATION (DISABLED — Phase 13D)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 def _generate_assistant_response(message: str, context: Dict) -> Dict[str, Any]:
     """
-    Simple rule-based response generator
-    In production: Replace with LLM integration
+    Phase 13D: DISABLED — this function previously generated hardcoded canned
+    chatbot replies that bypass the unified brain path. All replies that used
+    to come from here are now routed exclusively through brain_gateway_internal().
+
+    The /assistant/chat endpoint routes ALL requests through brain_gateway_internal().
+    This function must NOT be called.
+
+    If you see this function being called, it is a bug — trace and remove.
     """
-    message_lower = message.lower()
-    
-    # Context-aware greetings
-    if any(word in message_lower for word in ['hello', 'hi', 'hey']):
-        return {
-            "message": f"Hello! I'm your digital assistant. I can help you with projects, data ingestion, reports, and more. What would you like to do today?",
-            "suggested_actions": []
-        }
-    
-    # Project-related queries
-    if 'project' in message_lower:
-        if context.get('last_project_id'):
-            return {
-                "message": f"I see you were working on project ID {context['last_project_id']}. Would you like to generate a report or add data to this project?",
-                "suggested_actions": [
-                    {
-                        "action": "generate_report",
-                        "description": f"Generate report for project {context['last_project_id']}"
-                    }
-                ]
-            }
-        else:
-            return {
-                "message": "I can help you create a new project or list existing ones. What would you like to do?",
-                "suggested_actions": [
-                    {
-                        "action": "create_project",
-                        "description": "Create a new project"
-                    }
-                ]
-            }
-    
-    # Report generation
-    if 'report' in message_lower:
-        if context.get('last_project_id'):
-            return{
-                "message": f"I can generate a report for project {context['last_project_id']}. Shall I create a proposal for this?",
-                "suggested_actions": [
-                    {
-                        "action": "generate_report",
-                        "description": f"Generate analytics report for project {context['last_project_id']}"
-                    }
-                ]
-            }
-        else:
-            return {
-                "message": "To generate a report, I need to know which project. Please specify a project ID or work on a project first.",
-                "suggested_actions": []
-            }
-    
-    # Data ingestion
-    if any(word in message_lower for word in ['ingest', 'upload', 'add data']):
-        return {
-            "message": "I can help you ingest data from various sources (CSV, GeoJSON, KML, or manual entry). What type of data would you like to add?",
-            "suggested_actions": [
-                {
-                    "action": "ingest_data",
-                    "description": "Create data ingestion proposal"
-                }
-            ]
-        }
-    
-    # Default response
-    return {
-        "message": "I'm your digital assistant for managing projects, data, and reports. I can propose actions for you to approve. How can I help you today?",
-        "suggested_actions": []
-    }
+    raise RuntimeError(
+        "Phase 13D violation: _generate_assistant_response() is disabled. "
+        "All AI output must come from brain_gateway_internal()."
+    )

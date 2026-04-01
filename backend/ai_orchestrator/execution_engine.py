@@ -22,6 +22,19 @@ from .tool_registry import get_tool_registry
 
 logger = logging.getLogger(__name__)
 
+# ── PHASE POLICY-MEM: policy memory check ────────────────────────────────────
+try:
+    import sys, os as _os
+    _backend_dir = _os.path.dirname(_os.path.dirname(__file__))
+    if _backend_dir not in sys.path:
+        sys.path.insert(0, _backend_dir)
+    from policy_memory_service import get_policy_service as _get_policy_service
+    _POLICY_MEM_AVAILABLE = True
+except ImportError:
+    _POLICY_MEM_AVAILABLE = False
+    logger.warning("⚠️ [PolicyMem] policy_memory_service not found — policy check disabled")
+# ─────────────────────────────────────────────────────────────────────────────
+
 
 class ExecutionResult:
     """نتيجة التنفيذ"""
@@ -84,8 +97,71 @@ class ExecutionEngine:
         else:
             logger.warning("⚠️ No LLM router - Response Synthesizer disabled")
             self.synthesizer = None
-            logger.warning(f"⚠️ Response Synthesizer not available: {e}")
-            self.synthesizer = None
+        
+        # ── PHASE 13: Connect specialized engines ─────────────────────
+        self._spatial_engine = None
+        self._digital_twin = None
+        self._early_warning = None
+        
+        if self.db_pool:
+            try:
+                import sys, os
+                backend_dir = os.path.dirname(os.path.dirname(__file__))
+                if backend_dir not in sys.path:
+                    sys.path.insert(0, backend_dir)
+                from spatial_ai.spatial_engine import get_spatial_engine
+                self._spatial_engine = get_spatial_engine()
+                # Inject DB pool into the spatial queries sub-component
+                if hasattr(self._spatial_engine, 'spatial_queries'):
+                    self._spatial_engine.spatial_queries.set_db_pool(db_pool)
+                logger.info("🗺️ Spatial Engine connected (spatial_ai)")
+            except Exception as e:
+                logger.warning(f"⚠️ Spatial Engine not available: {e}")
+            
+            # ── Phase 13A/13B: grounded Digital Twin + Early Warning ─────────
+            try:
+                from .digital_twin_readiness import (
+                    get_infrastructure_health_grounded,
+                    get_grounded_alerts,
+                    get_alert_summary,
+                    get_twin_health_with_spatial,
+                    get_combined_alert_view,
+                )
+                from .derived_warning_engine import (
+                    run_derived_warning_rules,
+                    get_active_derived_warnings,
+                )
+                self._digital_twin = {
+                    "health":         get_infrastructure_health_grounded,
+                    "health_spatial": get_twin_health_with_spatial,   # Phase 13B: +map_actions
+                }
+                self._early_warning = {
+                    "alerts":          get_grounded_alerts,
+                    "summary":         get_alert_summary,
+                    "combined":        get_combined_alert_view,        # Phase 13B: grounded+derived
+                    "derived_run":     run_derived_warning_rules,      # Phase 13B: rule engine
+                    "derived_read":    get_active_derived_warnings,    # Phase 13B: read-only
+                }
+                logger.info("🤖 Digital Twin Readiness connected (Phase 13B — spatial-aware)")
+                logger.info("⚠️ Early Warning + Derived Warning connected (Phase 13B — combined view)")
+            except Exception as e:
+                logger.warning(f"⚠️ Phase 13A readiness modules not available: {e}")
+                # Fallback: legacy engines (may fail at query time if tables missing)
+                try:
+                    from digital_twin_engine import DigitalTwinEngine
+                    self._digital_twin = DigitalTwinEngine(db_pool)
+                    logger.warning("🤖 Fell back to legacy DigitalTwinEngine (digital_twin schema may be missing)")
+                except Exception:
+                    pass
+                try:
+                    from early_warning_engine import get_active_alerts, generate_early_warnings
+                    self._early_warning = {
+                        "get_active_alerts": get_active_alerts,
+                        "generate": generate_early_warnings,
+                    }
+                    logger.warning("⚠️ Fell back to legacy EarlyWarningEngine (early_warning_alerts may be missing)")
+                except Exception:
+                    pass
         
         logger.info("⚙️ Execution Engine initialized")
     
@@ -146,6 +222,103 @@ class ExecutionEngine:
                 metadata={"execution_time_ms": (time.time() - start_time) * 1000}
             )
     
+    async def _check_policy_memory(
+        self,
+        user_query: str,
+        context: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        PHASE POLICY-MEM — check institutional policy memory before any tool/LLM call.
+
+        Returns a ready response dict if an active approved policy matches,
+        or None to continue normal execution.
+        """
+        if not _POLICY_MEM_AVAILABLE or not self.db_pool:
+            return None
+
+        tenant_id = context.get("tenant_id") or context.get("project_id")
+        if not tenant_id:
+            return None
+
+        try:
+            svc = _get_policy_service(self.db_pool)
+            hits = await svc.search_active(tenant_id=tenant_id, question=user_query)
+            if not hits:
+                # Log miss for gap tracking (procedural-sounding questions only)
+                _procedural_hints = ["كيف", "ما هي", "ما هو", "خطوات", "إجراءات",
+                                     "وثائق", "مستندات", "متطلبات", "how", "what are",
+                                     "steps", "procedure", "documents", "requirements"]
+                is_procedural = any(h in user_query.lower() for h in _procedural_hints)
+                if is_procedural:
+                    await svc.log_usage(
+                        tenant_id=tenant_id,
+                        matched_question=user_query,
+                        answered_from_policy=False,
+                        user_id=context.get("user_id"),
+                        channel=context.get("channel", "web"),
+                        gap_detected=True,
+                        gap_description="no_active_policy_match",
+                    )
+                return None
+
+            best = hits[0]
+            logger.info(
+                f"✅ [PolicyMem] Hit: topic={best['topic']} "
+                f"v{best['version']} score={best['score']} tenant={tenant_id}"
+            )
+
+            # Build the final answer from canonical content
+            answer_parts = [best["canonical_answer"]]
+            if best.get("required_documents"):
+                docs = "\n".join(f"• {d}" for d in best["required_documents"])
+                answer_parts.append(f"\n**المستندات المطلوبة:**\n{docs}")
+            if best.get("workflow_steps"):
+                steps = best["workflow_steps"]
+                if isinstance(steps, list) and steps:
+                    formatted = "\n".join(
+                        f"{s.get('step', i+1)}. {s.get('action', s)}"
+                        for i, s in enumerate(steps)
+                    )
+                    answer_parts.append(f"\n**خطوات الإجراء:**\n{formatted}")
+
+            final_answer = "\n".join(answer_parts)
+
+            # Log successful hit
+            await svc.log_usage(
+                tenant_id=tenant_id,
+                matched_question=user_query,
+                answered_from_policy=True,
+                policy_id=best["policy_id"],
+                topic=best["topic"],
+                user_id=context.get("user_id"),
+                channel=context.get("channel", "web"),
+                match_confidence=best["score"],
+                gap_detected=False,
+            )
+
+            return {
+                "success": True,
+                "answer": final_answer,
+                "confidence": best["score"],
+                "source": "policy_memory",
+                "map_actions": None,
+                "data": {},
+                "metadata": {
+                    "policy_id": best["policy_id"],
+                    "policy_topic": best["topic"],
+                    "policy_version": best["version"],
+                    "policy_approved_by": best["approved_by"],
+                    "grounded": True,
+                    "llm_used": False,
+                    "template_used": False,
+                    "policy_memory_hit": True,
+                }
+            }
+
+        except Exception as e:
+            logger.error(f"❌ [PolicyMem] check failed (non-blocking): {e}")
+            return None
+
     async def execute_with_synthesis(
         self,
         plan: ExecutionPlan,
@@ -157,7 +330,7 @@ class ExecutionEngine:
         
         NEW: Template responses REMOVED. LLM-ONLY mode.
         
-        Flow: Tool → LLM Synthesis → Natural Response
+        Flow: PolicyMemory check → Tool → LLM Synthesis → Natural Response
         
         Args:
             plan: Execution plan
@@ -168,6 +341,13 @@ class ExecutionEngine:
             Dict with answer, confidence, source
         """
         logger.info(f"🎨 [EXECUTE_WITH_SYNTHESIS] Starting for query: {user_query[:50]}...")
+
+        # ── PHASE POLICY-MEM: Check institutional memory first ────────────────
+        policy_hit = await self._check_policy_memory(user_query, context or {})
+        if policy_hit:
+            logger.info(f"📋 [POLICY_MEM] Answered from approved policy — skipping tools & LLM")
+            return policy_hit
+        # ─────────────────────────────────────────────────────────────────────
         
         # Step 1: Execute the plan (tools)
         execution_result = await self.execute(plan, context)
@@ -191,7 +371,12 @@ class ExecutionEngine:
             "success": execution_result.success,
             "data": execution_result.data,
             "errors": execution_result.errors if not execution_result.success else [],
-            "metadata": execution_result.metadata
+            "metadata": execution_result.metadata,
+            # Propagate grounded contract fields from execution metadata
+            "grounded": execution_result.metadata.get("grounded", False),
+            "source": execution_result.metadata.get("source", "unknown"),
+            "no_data": execution_result.metadata.get("no_data", False),
+            "map_actions": execution_result.metadata.get("map_actions", []),
         }
         
         synthesis_result = await self.synthesizer.synthesize(
@@ -236,6 +421,17 @@ class ExecutionEngine:
         # Execute the tool (may activate LLM fallback)
         tool_result = await self._invoke_tool(step.tool_name, step.parameters, context)
         
+        # Carry grounded contract fields through the result for response_synthesizer
+        _grounded_meta = {
+            "grounded": tool_result.get("grounded", True),
+            "source": tool_result.get("source", "unknown"),
+            "no_data": tool_result.get("no_data", False),
+            "map_actions": tool_result.get("map_actions", []),
+            "project_id": tool_result.get("project_id"),
+            "rows_count": tool_result.get("rows_count"),
+            "engine": tool_result.get("engine"),
+        }
+
         if tool_result["success"]:
             return ExecutionResult(
                 success=True,
@@ -243,7 +439,7 @@ class ExecutionEngine:
                     step.output_key: tool_result["data"],
                     "tool_name": step.tool_name
                 },
-                metadata={**plan.metadata, "tool_executed": step.tool_name}
+                metadata={**plan.metadata, "tool_executed": step.tool_name, **_grounded_meta}
             )
         else:
             # Check if LLM fallback was triggered
@@ -252,16 +448,16 @@ class ExecutionEngine:
                 return ExecutionResult(
                     success=False,
                     data=tool_result["data"],  # Contains llm_fallback flag and explanation
-                    errors=[],  # No raw errors with LLM fallback
-                    metadata={**plan.metadata, "llm_fallback": True, "tool_failed": step.tool_name}
+                    errors=[],
+                    metadata={**plan.metadata, "llm_fallback": True, "tool_failed": step.tool_name, **_grounded_meta}
                 )
-            
-            # No LLM fallback - return raw error
+
+            # No LLM fallback - carry data message if present
             return ExecutionResult(
                 success=False,
-                data={},
+                data=tool_result.get("data", {}),
                 errors=tool_result.get("errors", [f"Tool {step.tool_name} failed"]),
-                metadata=plan.metadata
+                metadata={**plan.metadata, "tool_failed": step.tool_name, **_grounded_meta}
             )
     
     async def _execute_sequential(self, plan: ExecutionPlan, context: Dict[str, Any]) -> ExecutionResult:
@@ -269,7 +465,12 @@ class ExecutionEngine:
         
         results = {}
         errors = []
-        
+        # Phase 10.5: Aggregate grounded contract fields across all steps
+        step_grounded_flags: list = []
+        step_rows_counts: list = []
+        step_sources: list = []
+        step_map_actions: list = []
+
         for i, step in enumerate(plan.steps):
             logger.info(f"🔧 Step {i+1}/{len(plan.steps)}: Executing {step.tool_name}")
             
@@ -284,18 +485,37 @@ class ExecutionEngine:
             
             # Execute tool
             tool_result = await self._invoke_tool(step.tool_name, step.parameters, context)
-            
+
+            # Collect normalized contract fields (guaranteed present after _normalize_engine_result)
+            step_grounded_flags.append(tool_result.get("grounded", False))
+            step_rows_counts.append(tool_result.get("rows_count", 0))
+            step_sources.append(tool_result.get("source", step.tool_name))
+            step_map_actions.extend(tool_result.get("map_actions") or [])
+
             if tool_result["success"]:
                 results[step.output_key] = tool_result["data"]
             else:
                 errors.extend(tool_result.get("errors", [f"Tool {step.tool_name} failed"]))
                 # Continue to next step even if one fails
-        
+
+        # Aggregate: grounded=True only if ALL steps were grounded
+        agg_grounded = all(step_grounded_flags) if step_grounded_flags else False
+        agg_rows_count = sum(step_rows_counts)
+        agg_source = ", ".join(sorted(set(step_sources))) if step_sources else "sequential"
+
         return ExecutionResult(
             success=len(errors) == 0,
             data=results,
             errors=errors,
-            metadata={**plan.metadata, "steps_executed": len(plan.steps)}
+            metadata={
+                **plan.metadata,
+                "steps_executed": len(plan.steps),
+                # Phase 10.5: grounded contract fields
+                "grounded": agg_grounded,
+                "rows_count": agg_rows_count,
+                "source": agg_source,
+                "map_actions": step_map_actions,
+            }
         )
     
     async def _execute_parallel(self, plan: ExecutionPlan, context: Dict[str, Any]) -> ExecutionResult:
@@ -319,14 +539,23 @@ class ExecutionEngine:
         """
         tool = self.tool_registry.get_tool(tool_name)
         
-        if not tool:
+        # Phase 13 tools bypass registry — delegated directly
+        PHASE13_TOOLS = {
+            "spatial_buffer", "spatial_nearby", "spatial_intersect",
+            "spatial_locate", "spatial_heatmap", "spatial_count_within",
+            "digital_twin_health", "simulation_engine",
+            "early_warning", "risk_assessment", "anomaly_detection",
+            "llm_decide",
+        }
+        
+        if not tool and tool_name not in PHASE13_TOOLS:
             error = f"Tool not found: {tool_name}"
             logger.error(f"❌ {error}")
             raise Exception(error)
         
         try:
             # If tool has a handler, invoke it
-            if tool.handler:
+            if tool and tool.handler:
                 logger.debug(f"Invoking handler for {tool_name}")
                 result = await tool.handler(parameters, context, self.db_pool)
                 
@@ -347,12 +576,11 @@ class ExecutionEngine:
             if result is None:
                 raise Exception(f"Tool {tool_name} returned None")
             
-            # Check if result indicates failure
-            if isinstance(result, dict) and result.get("success") == False:
-                # Tool returned failure - treat as exception
-                errors = result.get("errors", ["Unknown error"])
-                raise Exception("; ".join(errors))
-            
+            # Phase 10.5: Normalize contract fields before returning
+            result = self._normalize_engine_result(result, tool_name)
+
+            # Return result: success=False with grounded=False is a valid contract result
+            # (engines explicitly returning no-data state — NOT an error requiring LLM fallback)
             return result
         
         except Exception as e:
@@ -463,7 +691,52 @@ class ExecutionEngine:
             logger.error(f"❌ [LLM_FALLBACK_FAILED] Failed to generate intelligent response: {e}")
             print(f"❌ LLM Fallback failed: {e}")
             return "يبدو أن البيانات المطلوبة غير متاحة حالياً. النظام قيد الإعداد، يرجى المحاولة لاحقاً."
-    
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # Phase 10.5 — Contract Normalization
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    def _normalize_engine_result(self, result: Dict[str, Any], tool_name: str = "unknown") -> Dict[str, Any]:
+        """
+        Phase 10.5: Ensure every engine result carries the full grounded contract:
+          rows_count (int ≥ 0), grounded (bool), source (str), map_actions (list).
+
+        Priority for rows_count:
+          1. result["rows_count"]  — explicit (preferred)
+          2. result["count"]       — common alias
+          3. len(data) if list     — infer from list
+          4. data["count"]/"total" — infer from summary dict
+          5. 0                     — safe default
+        """
+        if result is None:
+            result = {}
+
+        # ── rows_count ────────────────────────────────────────────────
+        rows_count = result.get("rows_count")
+        if rows_count is None:
+            rows_count = result.get("count")
+        if rows_count is None:
+            data = result.get("data", {})
+            if isinstance(data, list):
+                rows_count = len(data)
+            elif isinstance(data, dict):
+                rows_count = data.get("rows_count") or data.get("count") or data.get("total")
+        result["rows_count"] = int(rows_count) if rows_count is not None else 0
+
+        # ── grounded ──────────────────────────────────────────────────
+        # Default: True only when the tool actually succeeded (safe default = False)
+        if "grounded" not in result:
+            result["grounded"] = bool(result.get("success", False))
+
+        # ── source ────────────────────────────────────────────────────
+        result.setdefault("source", tool_name)
+
+        # ── map_actions ───────────────────────────────────────────────
+        if result.get("map_actions") is None:
+            result["map_actions"] = []
+
+        return result
+
     async def _delegate_tool_execution(self, tool_name: str, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
         """
         تفويض تنفيذ الأداة إلى النظام المناسب
@@ -474,17 +747,17 @@ class ExecutionEngine:
         
         # Project tools
         if tool_name == "query_projects":
-            return await self._query_projects(parameters)
+            return await self._query_projects(parameters, context)
         
         elif tool_name == "get_all_projects":
-            return await self._get_all_projects(parameters)
+            return await self._get_all_projects(parameters, context)
         
         elif tool_name == "get_active_projects":
-            return await self._get_active_projects(parameters)
+            return await self._get_active_projects(parameters, context)
         
         # Asset tools
         elif tool_name == "query_assets":
-            return await self._query_assets(parameters)
+            return await self._query_assets(parameters, context)
         
         elif tool_name == "asset_health_status":
             return await self._asset_health_status(parameters)
@@ -526,7 +799,7 @@ class ExecutionEngine:
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         
         elif tool_name == "find_nearest_assets":
-            return await self._find_nearest_assets(parameters)
+            return await self._find_nearest_assets(parameters, context)
         
         elif tool_name == "calculate_route":
             return await self._calculate_route(parameters)
@@ -537,6 +810,27 @@ class ExecutionEngine:
         elif tool_name == "analyze_density":
             return await self._analyze_density(parameters)
         
+        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        # PHASE 13: CONNECTED ENGINES
+        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        
+        # Spatial Engine (buffer, nearby, intersect)
+        elif tool_name in ["spatial_buffer", "spatial_nearby", "spatial_intersect",
+                            "spatial_locate", "spatial_heatmap", "spatial_count_within"]:
+            return await self._call_spatial_engine(tool_name, parameters, context)
+        
+        # Digital Twin Engine (health, simulation, prediction)
+        elif tool_name in ["digital_twin_health", "simulation_engine"]:
+            return await self._call_digital_twin(tool_name, parameters, context)
+        
+        # Early Warning / Risk / Anomaly Engine
+        elif tool_name in ["early_warning", "risk_assessment", "anomaly_detection"]:
+            return await self._call_early_warning(tool_name, parameters, context)
+        
+        # LLM decides which engines to call (UNKNOWN intent route)
+        elif tool_name == "llm_decide":
+            return await self._llm_decide_engines(parameters, context)
+        
         else:
             # Not implemented - raise exception for LLM fallback
             raise Exception(f"Tool handler not implemented: {tool_name}")
@@ -545,18 +839,28 @@ class ExecutionEngine:
     # TOOL HANDLERS (delegate to existing system modules)
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     
-    async def _query_projects(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """Query projects from database - ENHANCED with Smart Router"""
+    async def _query_projects(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Query projects from database - ENHANCED with Smart Router + project_id isolation"""
         
         logger.info(f"📊 [QUERY_PROJECTS] Parameters: {parameters}")
+        context = context or {}
         
         # Try Smart Query Router first (direct SQL - FAST)
         if self.smart_router:
             try:
                 logger.info(f"🚀 [SMART_ROUTER] Using direct SQL query")
+                q = parameters.get("question") or parameters.get("query") or "كم عدد المشاريع؟"
+                ent = {**parameters.get("entities", {"target": "projects", "query_type": "count"}), "question": q}
+                # Inject project_id from context for scoped project queries (PHASE 2B)
+                project_id = parameters.get("project_id") or context.get("project_id")
+                if project_id:
+                    ent["project_id"] = str(project_id)
+                tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+                if tenant_id:
+                    ent["tenant_id"] = str(tenant_id)
                 result = await self.smart_router.route_query(
-                    question=parameters.get("query", "كم عدد المشاريع؟"),
-                    entities=parameters.get("entities", {"target": "projects", "query_type": "count"}),
+                    question=q,
+                    entities=ent,
                     intent_type="query"
                 )
                 
@@ -589,7 +893,7 @@ class ExecutionEngine:
         logger.info(f"✅ [FALLBACK_SUCCESS] Query completed")
         return {"success": True, "data": result, "errors": []}
     
-    async def _get_all_projects(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    async def _get_all_projects(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
         """
         أداة: الحصول على جميع المشاريع
         
@@ -599,18 +903,28 @@ class ExecutionEngine:
         
         if not self.smart_router:
             raise Exception("Smart router not available")
+
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+        if not tenant_id:
+            return {
+                "success": False,
+                "error": "TENANT_ID_REQUIRED: لا يمكن جلب المشاريع بدون tenant_id",
+                "data": [],
+                "count": 0,
+            }
         
         limit = parameters.get("limit", 20)
         offset = parameters.get("offset", 0)
         
-        result = await self.smart_router.get_all_projects(limit=limit, offset=offset)
+        result = await self.smart_router.get_all_projects(tenant_id=str(tenant_id), limit=limit, offset=offset)
         
         if result.get("success"):
             logger.info(f"✅ [GET_ALL_PROJECTS] Retrieved {result.get('count')} projects")
         
         return result
     
-    async def _get_active_projects(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    async def _get_active_projects(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
         """
         أداة: الحصول على المشاريع النشطة فقط
         
@@ -620,10 +934,20 @@ class ExecutionEngine:
         
         if not self.smart_router:
             raise Exception("Smart router not available")
+
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+        if not tenant_id:
+            return {
+                "success": False,
+                "error": "TENANT_ID_REQUIRED: لا يمكن جلب المشاريع النشطة بدون tenant_id",
+                "data": [],
+                "count": 0,
+            }
         
         limit = parameters.get("limit", 20)
         
-        result = await self.smart_router.get_active_projects(limit=limit)
+        result = await self.smart_router.get_active_projects(tenant_id=str(tenant_id), limit=limit)
         
         if result.get("success"):
             logger.info(f"✅ [GET_ACTIVE_PROJECTS] Retrieved {result.get('count')} active projects")
@@ -677,18 +1001,45 @@ class ExecutionEngine:
         
         return result
     
-    async def _query_assets(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """Query assets from database - ENHANCED with Smart Router"""
+    async def _query_assets(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Query assets from database - ENHANCED with Smart Router + project_id isolation"""
         
         logger.info(f"📊 [QUERY_ASSETS] Parameters: {parameters}")
+        context = context or {}
         
         # Try Smart Query Router first (direct SQL - FAST)
         if self.smart_router:
             try:
                 logger.info(f"🚀 [SMART_ROUTER] Using direct SQL query")
+                # Build question and entities from parameters
+                q = parameters.get("question") or parameters.get("query") or "كم عدد الأصول؟"
+                query_type = parameters.get("query_type", "count")
+                ent = {"target": "assets", "query_type": query_type, "question": q}
+                # Inject project_id from context for proper isolation (PHASE 1A)
+                project_id = parameters.get("project_id") or context.get("project_id")
+                if project_id:
+                    ent["project_id"] = str(project_id)
+                tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+                if tenant_id:
+                    ent["tenant_id"] = str(tenant_id)
+                # Phase 4: Inject selected_feature_id — direct asset lookup when map feature is selected
+                selected_feature_id = context.get("selected_feature_id")
+                if selected_feature_id:
+                    ent["selected_feature_id"] = str(selected_feature_id)
+                # Phase 4: Inject site_id — basic site-level scope filter
+                site_id = parameters.get("site_id") or context.get("site_id")
+                if site_id:
+                    ent["site_id"] = str(site_id)
+                # Phase 14D: Inject layer_id — active workspace layer scope
+                layer_id = parameters.get("layer_id") or context.get("layer_id")
+                if layer_id:
+                    ent["layer_id"] = str(layer_id)
+                # Merge any explicit entities if provided
+                if "entities" in parameters:
+                    ent.update(parameters["entities"])
                 result = await self.smart_router.route_query(
-                    question=parameters.get("query", "كم عدد الأصول؟"),
-                    entities=parameters.get("entities", {"target": "assets", "query_type": "count"}),
+                    question=q,
+                    entities=ent,
                     intent_type="query"
                 )
                 
@@ -869,17 +1220,28 @@ class ExecutionEngine:
     # SPATIAL AI TOOL HANDLERS (NEW - Phase 4)
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     
-    async def _find_nearest_assets(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """Find nearest assets using Spatial AI"""
+    async def _find_nearest_assets(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Find nearest assets using Spatial AI — Phase 8: PostGIS حقيقي مع project_id"""
         try:
             from backend.spatial_ai import get_spatial_engine
             spatial_engine = get_spatial_engine()
-            
+            context = context or {}
+
+            tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+            if not tenant_id:
+                return {
+                    "success": False,
+                    "data": None,
+                    "errors": ["TENANT_ID_REQUIRED: لا يمكن تنفيذ nearest بدون tenant_id"],
+                }
+
             result = await spatial_engine.find_nearest(
                 lat=parameters.get("lat"),
                 lon=parameters.get("lon"),
                 asset_type=parameters.get("asset_type"),
-                limit=parameters.get("limit", 5)
+                limit=parameters.get("limit", 5),
+                project_id=parameters.get("project_id") or context.get("project_id"),
+                tenant_id=tenant_id,
             )
             
             return {
@@ -951,26 +1313,277 @@ class ExecutionEngine:
     
     async def _analyze_density(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """Analyze asset density using Spatial AI"""
-        try:
-            from backend.spatial_ai import get_spatial_engine
-            spatial_engine = get_spatial_engine()
-            
-            # Placeholder - would use spatial_queries.analyze_asset_density
-            return {
-                "success": True,
-                "data": {
-                    "asset_type": parameters.get("asset_type", "all"),
-                    "density_calculated": True,
-                    "message": "تحليل الكثافة جاهز. يمكن عرضه على الخريطة."
-                },
-                "errors": []
-            }
-        except Exception as e:
-            logger.error(f"Spatial AI analyze_density failed: {e}")
+        return await self._call_spatial_engine("spatial_heatmap", parameters, {})
+    
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # PHASE 13: ENGINE CONNECTORS
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    
+    async def _call_spatial_engine(self, tool_name: str, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """Route to spatial_ai/spatial_engine.py (buffer, nearby, intersect, heatmap)"""
+        question = parameters.get("question", "")
+        project_id = context.get("project_id") or parameters.get("project_id")
+        tenant_id = context.get("tenant_id") or parameters.get("tenant_id")
+
+        spatial_context = dict(context or {})
+        if project_id and not spatial_context.get("project_id"):
+            spatial_context["project_id"] = project_id
+        if tenant_id and not spatial_context.get("tenant_id"):
+            spatial_context["tenant_id"] = tenant_id
+
+        if self._spatial_engine:
+            try:
+                result = await self._spatial_engine.process_spatial_query(question, spatial_context)
+                map_commands = result.get("map_commands", [])
+                spatial_data = result.get("data", result)
+                # Infer rows_count from spatial result
+                if isinstance(spatial_data, list):
+                    s_rows = len(spatial_data)
+                elif isinstance(spatial_data, dict):
+                    s_rows = spatial_data.get("rows_count") or spatial_data.get("count") or spatial_data.get("total") or 0
+                else:
+                    s_rows = 0
+                return {
+                    "success": True,
+                    "grounded": True,
+                    "source": "spatial_engine",
+                    "project_id": project_id,
+                    "rows_count": int(s_rows),
+                    "data": spatial_data,
+                    "map_actions": map_commands,
+                    "errors": [],
+                    "engine": "spatial"
+                }
+            except Exception as e:
+                logger.error(f"❌ SpatialEngine.process_spatial_query failed: {e}")
+                return {
+                    "success": False,
+                    "grounded": False,
+                    "source": "spatial_engine",
+                    "project_id": project_id,
+                    "data": {"message": "تعذّر تنفيذ الاستعلام المكاني. يرجى المحاولة لاحقاً."},
+                    "map_actions": [],
+                    "errors": [str(e)],
+                    "engine": "spatial"
+                }
+
+        return {
+            "success": False,
+            "grounded": False,
+            "source": "spatial_engine",
+            "project_id": project_id,
+            "data": {"message": "المحرك المكاني غير متاح حالياً."},
+            "map_actions": [],
+            "errors": ["Spatial engine not initialized"],
+            "engine": "spatial"
+        }
+    
+    async def _call_digital_twin(self, tool_name: str, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """Route to digital_twin_readiness (Phase 13B — spatial-aware, grounded)"""
+        project_id = context.get("project_id") or parameters.get("project_id")
+        tenant_id  = context.get("tenant_id")  or parameters.get("tenant_id", "SYSTEM")
+
+        # Phase 13B: spatial-aware grounded path (uses health_spatial when available)
+        if isinstance(self._digital_twin, dict):
+            # Prefer spatial version (13B) — falls back to base health (13A)
+            health_fn = self._digital_twin.get("health_spatial") or self._digital_twin.get("health")
+            if health_fn:
+                try:
+                    result = await health_fn(
+                        self.db_pool,
+                        tenant_id=tenant_id,
+                        project_id=str(project_id) if project_id else None,
+                    )
+                    result["engine"] = "digital_twin"
+                    return result
+                except Exception as e:
+                    logger.error(f"❌ digital_twin health fn failed: {e}")
+                    return {
+                        "success": False, "grounded": False,
+                        "source": "workspace.vw_twin_health",
+                        "project_id": project_id,
+                        "data": {"message": "تعذّر جلب بيانات التوأم الرقمي."},
+                        "map_actions": [], "errors": [str(e)], "engine": "digital_twin",
+                    }
+
+        # Fallback: legacy DigitalTwinEngine object (may fail if schema missing)
+        if self._digital_twin and hasattr(self._digital_twin, "get_infrastructure_health"):
+            try:
+                result = await self._digital_twin.get_infrastructure_health(tenant_id=tenant_id)
+                rows_count = len(result) if isinstance(result, list) else 1
+                return {
+                    "success": True, "grounded": True,
+                    "source": "digital_twin_engine_legacy",
+                    "project_id": project_id, "rows_count": rows_count,
+                    "data": result, "map_actions": [], "errors": [], "engine": "digital_twin",
+                }
+            except Exception as e:
+                logger.error(f"❌ legacy DigitalTwinEngine.{tool_name} failed: {e}")
+
+        return {
+            "success": False, "grounded": False,
+            "source": "digital_twin_engine",
+            "project_id": project_id,
+            "data": {"message": "التوأم الرقمي غير متاح حالياً."},
+            "map_actions": [], "errors": ["Digital twin engine not initialized"],
+            "engine": "digital_twin",
+        }
+    
+    async def _call_early_warning(self, tool_name: str, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """Route to combined early-warning + derived-warning view (Phase 13B — grounded + derived)"""
+        project_id = context.get("project_id") or parameters.get("project_id")
+        tenant_id  = context.get("tenant_id")  or parameters.get("tenant_id")
+        severity   = parameters.get("severity")
+
+        # Phase 13B: combined grounded + derived path
+        if isinstance(self._early_warning, dict) and "combined" in self._early_warning:
+            try:
+                result = await self._early_warning["combined"](
+                    self.db_pool,
+                    project_id=str(project_id) if project_id else None,
+                    tenant_id=tenant_id,
+                    severity=severity,
+                    include_derived=True,
+                )
+                result["engine"] = "early_warning"
+                return result
+            except Exception as e:
+                logger.error(f"❌ combined_alert_view failed: {e}")
+                # Fallback to grounded-only
+
+        # Phase 13A fallback: grounded-only path
+        if isinstance(self._early_warning, dict) and "alerts" in self._early_warning:
+            try:
+                result = await self._early_warning["alerts"](
+                    self.db_pool,
+                    project_id=str(project_id) if project_id else None,
+                    tenant_id=tenant_id,
+                    severity=severity,
+                )
+                result["engine"] = "early_warning"
+                return result
+            except Exception as e:
+                logger.error(f"❌ grounded_alerts failed: {e}")
+                return {
+                    "success": False, "grounded": False,
+                    "source": "workspace.early_warning_events",
+                    "project_id": project_id,
+                    "data": {"message": "تعذّر جلب التحذيرات."},
+                    "map_actions": [], "errors": [str(e)], "engine": "early_warning",
+                }
+
+        # Fallback: legacy module functions (may fail if early_warning_alerts missing)
+        if isinstance(self._early_warning, dict) and "get_active_alerts" in self._early_warning:
+            try:
+                get_active_alerts = self._early_warning["get_active_alerts"]
+                alerts = await (get_active_alerts(project_id=str(project_id)) if project_id else get_active_alerts())
+                critical = [a for a in alerts if (a.get("severity") or "").upper() == "CRITICAL"]
+                high     = [a for a in alerts if (a.get("severity") or "").upper() == "HIGH"]
+                return {
+                    "success": True, "grounded": True,
+                    "source": "early_warning_engine_legacy",
+                    "project_id": project_id, "rows_count": len(alerts),
+                    "data": {
+                        "total_alerts": len(alerts),
+                        "critical_count": len(critical), "high_count": len(high),
+                        "alerts": alerts[:20],
+                        "risk_level": "critical" if critical else ("elevated" if high else "normal"),
+                    },
+                    "map_actions": [], "errors": [], "engine": "early_warning",
+                }
+            except Exception as e:
+                logger.error(f"❌ legacy EarlyWarning.get_active_alerts failed: {e}")
+
+        return {
+            "success": False, "grounded": False,
+            "source": "early_warning_engine",
+            "project_id": project_id,
+            "data": {"message": "نظام الإنذار المبكر غير متاح حالياً."},
+            "map_actions": [], "errors": ["Early warning engine not initialized"],
+            "engine": "early_warning",
+        }
+    
+    async def _llm_decide_engines(self, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        PHASE 1A: Handler for UNKNOWN intents.
+        Does NOT invent facts. Returns no-data contract if nothing found in DB.
+        LLM is used only for polite guidance — NOT for factual answers.
+        """
+        question = parameters.get("question", context.get("question", ""))
+        if not question:
             return {
                 "success": False,
-                "data": None,
-                "errors": [f"Density analysis error: {str(e)}"]
+                "grounded": False,
+                "source": "none",
+                "data": {"message": "لا توجد بيانات كافية حالياً"},
+                "errors": ["No question provided"]
+            }
+        
+        logger.info(f"🧠 [LLM_DECIDE] Question: {question[:60]}")
+        
+        # Gather context (for navigation/help only — NOT for facts)
+        project_id = context.get("project_id") or parameters.get("project_id")
+        layer_name = context.get("layer_name", "غير محدد")
+        editing_state = context.get("editing_state", "idle")
+        
+        if not self.llm_router:
+            return {
+                "success": True,
+                "grounded": False,
+                "source": "none",
+                "project_id": project_id,
+                "data": {"message": "لا توجد بيانات كافية حالياً لهذا الاستعلام."},
+                "errors": []
+            }
+        
+        # PHASE 1A: LLM is used ONLY for polite user guidance — no factual claims
+        from ai_model_router import TaskType
+        
+        guidance_prompt = f"""أنت مساعد نظام إدارة مدن. المستخدم طرح سؤالاً لا توجد بيانات محددة له في قاعدة البيانات حالياً.
+
+السياق:
+- المشروع: {project_id or 'غير محدد'}
+- الطبقة النشطة: {layer_name}
+- حالة التحرير: {editing_state}
+
+السؤال: {question}
+
+مهمتك حصراً:
+1. أخبر المستخدم بأدب أن هذه البيانات غير متوفرة حالياً في النظام
+2. اقترح له ما يمكنه الاستفسار عنه بدلاً من ذلك (مشاريع، أصول، موظفين، صيانة)
+3. لا تخترع أرقاماً أو إحصائيات — لا تذكر أي عدد أو حقيقة عملياتية
+4. الرد يجب ألا يتجاوز 3 جمل
+
+ابدأ بـ: لا تتوفر بيانات عن..."""
+        
+        try:
+            result = await self.llm_router.generate(
+                prompt=guidance_prompt,
+                task_type=TaskType.NATURAL_LANGUAGE,
+                max_tokens=200,
+                temperature=0.3
+            )
+            guidance_text = result.get("response", "لا توجد بيانات كافية حالياً لهذا الاستعلام.").strip()
+            return {
+                "success": True,
+                "grounded": False,
+                "source": "llm_only",
+                "project_id": project_id,
+                "data": {
+                    "message": guidance_text,
+                    "no_data": True,
+                },
+                "errors": [],
+                "engine": "llm_guidance_only"
+            }
+        except Exception as e:
+            logger.error(f"❌ LLM guidance failed: {e}")
+            return {
+                "success": True,
+                "grounded": False,
+                "source": "none",
+                "data": {"message": "لا توجد بيانات كافية حالياً لهذا الاستعلام."},
+                "errors": []
             }
 
 

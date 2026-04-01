@@ -83,6 +83,19 @@ class ResponseSynthesizer:
         context = context or {}
         
         try:
+            # ── PHASE 1A: GROUNDED CONTRACT CHECK ──────────────────────────────
+            # If tool returned no_data=True or grounded=False, return immediately
+            # without calling LLM for facts. LLM is only used for polite guidance.
+            _data = tool_data.get("data", {})
+            _grounded = tool_data.get("grounded", True)  # default True for legacy results
+            _no_data = _data.get("no_data", False)
+            
+            if _no_data or _grounded is False:
+                # Phase 13F: no-data still passes through LLM with a controlled prompt
+                logger.info(f"🔒 [SYNTHESIZER] Grounded=False — routing through LLM (no-data path)")
+                return await self._synthesize_no_data(user_query=user_query, context=context)
+            # ── END GROUNDED CHECK ──────────────────────────────────────────────
+
             # Check if tool execution was successful
             if not tool_data.get("success", True):
                 # Tool failed - explain error via LLM
@@ -93,8 +106,13 @@ class ResponseSynthesizer:
                     context=context
                 )
             
-            # Detect if spatial query
+            # Detect if spatial query (also check tool_data for Phase 13 spatial stubs)
             is_spatial = self._is_spatial_query(user_query)
+            if not is_spatial:
+                _d = tool_data.get("data", {})
+                # Check nested keys (e.g., spatial_result, twin_result, risk_result)
+                _nested = next((v for v in _d.values() if isinstance(v, dict) and v.get("map_action")), None)
+                is_spatial = _nested is not None
             
             # Generate natural language response using LLM
             logger.info(f"🧠 [SYNTHESIZER] Sending to LLM for natural response generation")
@@ -155,6 +173,8 @@ class ResponseSynthesizer:
         spatial_keywords = [
             "أين", "موقع", "مكان", "خريطة", "قريب", "بعيد",
             "توجد", "يقع", "منطقة", "إحداثيات", "مسار",
+            "حرم", "تقاطع", "تحليل مكاني", "خريطة حرارية",
+            "ارسم", "ابحث", "buffer", "nearby", "heatmap", "intersect",
             "where", "location", "map", "near", "far", "coordinates"
         ]
         
@@ -184,8 +204,9 @@ class ResponseSynthesizer:
         logger.info(f"🧠 [SYNTHESIZER] Sending to LLM (prompt length: {len(prompt)} chars)")
         
         # Determine max_tokens and temperature based on response type
-        max_tokens = 2000 if context.get("detailed_response", False) else 500
-        temperature = 0.8 if context.get("detailed_response", False) else 0.7
+        # Phase 13E: lower temperature for concise factual answers
+        max_tokens = 2000 if context.get("detailed_response", False) else 300
+        temperature = 0.8 if context.get("detailed_response", False) else 0.3
         
         # Call LLM with proper TaskType enum
         result = await self.llm_router.generate(
@@ -224,10 +245,16 @@ class ResponseSynthesizer:
         if context.get("conversation_context"):
             conversation_summary = context["conversation_context"].get_context_summary()
 
+        # Phase 12.3B: Include raw conversation history from frontend (last 3 messages)
+        # This ensures follow-up questions like "ما هي النتائج؟" can reference the previous analysis
+        frontend_history = context.get("conversation_history") or ""
+
         # Add workspace context if available (injected from frontend)
         workspace_context_line = ""
         if context.get("workspace_context"):
             workspace_context_line = f"\n\nسياق مساحة العمل الحالية:\n{context['workspace_context']}"
+        if frontend_history:
+            workspace_context_line += f"\n\nتاريخ المحادثة السابق:\n{frontend_history}"
         
         # Check if detailed response is requested (e.g., from Telegram bot)
         is_detailed = context.get("detailed_response", False)
@@ -273,39 +300,33 @@ MAXIMUM LENGTH: 1500 words
 
 DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         else:
-            # Concise response for web/dashboard
-            response_guidelines = """قواعد الرد الموجز:
-1. استخدم الأرقام والأسماء والمواقع الحقيقية من البيانات
-2. إذا كانت البيانات تحتوي على قائمة، اذكر أهم 3-5 عناصر
-3. إذا كانت البيانات تحتوي على عدد، اذكره بوضوح
-4. لا تخترع معلومات غير موجودة في البيانات
-5. كن موجزاً ومباشراً (2-4 جمل)
-6. كن ودوداً ومحترفاً
-7. إذا كانت البيانات فارغة، قل ذلك بوضوح
-
-مثال للرد الجيد:
-"يوجد حالياً 20 مشروعاً في النظام، منها 10 مشاريع نشطة و5 مشاريع متأخرة."
-
-مثال للرد السيء (ممنوع):
-"تمت معالجة الطلب بنجاح." ❌"""
+            # Concise response for web/dashboard — Phase 13E: Clean Response Style
+            response_guidelines = """قواعد صارمة للرد (Phase 13E — Clean Response):
+❌ ممنوع: استخدام عناوين أقسام مثل "الحقيقة أولاً" أو "التفسير" أو "الرؤية" أو أي عنوان هيكلي
+❌ ممنوع: تنسيق قصصي من عدة فقرات بعناوين أو تسلسل مرقم بدون طلب صريح
+❌ ممنوع: اختراع أرقام أو حقائق غير موجودة في json البيانات أعلاه
+❌ ممنوع: عبارات مثل "تمت المعالجة" أو "الطلب ناجح" أو تأكيد العملية
+❌ ممنوع: اختراع مستوى خطر أو توصية أو اتجاه غير مدعوم بالبيانات
+✅ مطلوب: جواب مباشر وقصير — جملة واحدة أو فقرة مختصرة
+✅ مطلوب: ابدأ بالحقيقة الرئيسية من البيانات مباشرة (العدد، النسبة، الاسم)
+✅ مطلوب: إذا لم تتوفر بيانات: "لا توجد بيانات لهذا الاستعلام في النطاق الحالي."
+✅ مطلوب: استخدم فقط الأرقام والنسب الموجودة في البيانات الحقيقية أعلاه"""
         
-        prompt = f"""أنت مساعد ذكي لنظام إدارة المدن والبنية التحتية.
+        prompt = f"""أنت محرك ذكاء اصطناعي تشغيلي لإدارة المدن والبنية التحتية.
 
-سأل المستخدم:
+سؤال المستخدم:
 {user_query}{workspace_context_line}
 
-البيانات الفعلية من قاعدة البيانات:
+البيانات من محركات النظام:
 ```json
 {data_json}
 ```
 
 {f"السياق السابق:\n{conversation_summary}\n" if conversation_summary else ""}
 
-مهمتك: ولّد رداً طبيعياً ودقيقاً باللغة العربية الفصحى باستخدام البيانات الفعلية فقط.
+مهمتك: أجب مباشرة على السؤال بناءً على البيانات أعلاه فقط.
 
 {response_guidelines}
-
-الرد:
 
 الرد:"""
         
@@ -325,22 +346,14 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         
         error_text = "\n".join(error[:3])  # First 3 errors
         
-        prompt = f"""أنت مساعد ذكي لنظام إدارة المدن.
+        prompt = f"""أنت نظام إدارة مدن رقمي.
 
-سأل المستخدم:
+طلب المستخدم:
 {user_query}
 
-حدث خطأ في النظام:
-{error_text}
+واجه النظام خطأً داخلياً أثناء المعالجة.
 
-مهمتك: اشرح الخطأ للمستخدم بطريقة ودية ومفهومة بالعربية.
-
-لا تذكر تفاصيل تقنية. ركز على:
-1. ماذا حدث؟
-2. لماذا حدث (بإيجاز)؟
-3. ماذا يمكن للمستخدم أن يفعل؟
-
-كن ودوداً ومطمئناً.
+أخبر المستخدم بجملة واحدة مباشرة أن الطلب لم يُكتمل، دون تفاصيل تقنية.
 
 الرد:"""
         
@@ -350,11 +363,11 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
             result = await self.llm_router.generate(
                 prompt=prompt,
                 task_type=TaskType.NATURAL_LANGUAGE,
-                max_tokens=300,
-                temperature=0.7
+                max_tokens=100,
+                temperature=0.3
             )
             
-            response = result.get("response", "عذراً، واجه النظام مشكلة في معالجة طلبك. يرجى المحاولة مرة أخرى.").strip()
+            response = result.get("response", "لم يُكتمل الطلب بسبب خطأ في النظام.").strip()
             
             return {
                 "success": False,
@@ -376,6 +389,51 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
                 "metadata": {"error": str(e)}
             }
     
+    async def _synthesize_no_data(
+        self,
+        user_query: str,
+        context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Phase 13F: Route no-data through LLM with a controlled, minimal prompt.
+        LLM is instructed to produce exactly one Arabic sentence about no data.
+        """
+        no_data_prompt = (
+            f"السؤال: {user_query}\n\n"
+            "لا توجد بيانات متاحة في نطاق هذا الاستعلام في الوقت الحالي.\n\n"
+            "اكتب جملة واحدة مختصرة باللغة العربية تُبلِّغ المستخدم بعدم توفر البيانات. "
+            "لا تضف تفاصيل أو تفسيرات إضافية.\n\nالرد:"
+        )
+        try:
+            result = await self.llm_router.generate(
+                prompt=no_data_prompt,
+                task_type=TaskType.NATURAL_LANGUAGE,
+                max_tokens=60,
+                temperature=0.1,
+            )
+            answer = (result.get("response") or "").strip()
+            if not answer:
+                answer = "لا توجد بيانات في النطاق الحالي."
+            logger.info(f"✅ [SYNTHESIZER] No-data LLM response generated ({len(answer)} chars)")
+            return {
+                "success": True,
+                "answer": answer,
+                "confidence": 0.5,
+                "source": "llm_no_data",
+                "map_actions": None,
+                "metadata": {"grounded": False, "no_data": True, "llm_used": True},
+            }
+        except Exception as exc:
+            logger.warning(f"⚠️ [SYNTHESIZER] No-data LLM call failed: {exc}")
+            return {
+                "success": True,
+                "answer": "لا توجد بيانات في النطاق الحالي.",
+                "confidence": 0.5,
+                "source": "no_data_fallback",
+                "map_actions": None,
+                "metadata": {"grounded": False, "no_data": True, "llm_used": False},
+            }
+
     def _extract_map_actions(
         self,
         user_query: str,
@@ -385,6 +443,28 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         
         actions = []
         data = tool_data.get("data", {})
+        
+        # ── Phase 13: detect map_action from spatial engine stub ──────────
+        # The stub result is nested: data["spatial_result"]["map_action"]
+        spatial_data = data.get("map_action") and data  # top-level
+        if not spatial_data:
+            spatial_data = next(
+                (v for v in data.values() if isinstance(v, dict) and v.get("map_action")),
+                None
+            )
+        if spatial_data:
+            spatial_op = spatial_data.get("map_action") or spatial_data.get("operation")
+            op_map = {
+                "buffer":       {"type": "draw_geometry", "geometry_type": "buffer",    "params": spatial_data.get("params", {})},
+                "nearby":       {"type": "zoom_to_features", "layer": "assets",         "params": spatial_data.get("params", {})},
+                "intersect":    {"type": "filter_layers",   "operation": "intersect",   "params": spatial_data.get("params", {})},
+                "heatmap":      {"type": "heatmap",         "layer": "assets",          "params": spatial_data.get("params", {})},
+                "locate":       {"type": "zoom_to_features","layer": "assets",          "params": spatial_data.get("params", {})},
+                "count_within": {"type": "filter_layers",   "operation": "count_within","params": spatial_data.get("params", {})},
+            }
+            if spatial_op in op_map:
+                actions.append(op_map[spatial_op])
+                return actions
         
         # Detect "أين" queries - highlight locations
         if "أين" in user_query or "موقع" in user_query:

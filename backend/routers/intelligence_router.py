@@ -15,7 +15,7 @@ Endpoints:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -232,96 +232,68 @@ def _format_answer(
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @router.post("/ask", response_model=Dict[str, Any])
-async def ask_intelligence_question(request: IntelligenceQueryRequest):
+async def ask_intelligence_question(request: IntelligenceQueryRequest, http_request: Request):
     """
-    **سؤال ذكي للمنصة**
-    
-    Ask natural language questions and receive aggregated intelligence
-    from all analytical engines.
-    
-    **Supported Questions (Arabic/English)**:
-    - "ما هي الأصول الأكثر عرضة للخطر؟" / "What assets are at highest risk?"
-    - "أي المناطق تظهر أعطال متكررة؟" / "Which areas show repeated failures?"
-    - "ما الأصول التي تحتاج صيانة عاجلة؟" / "Which assets need urgent maintenance?"
-    - "أي المناطق الجغرافية تصبح غير مستقرة؟" / "Which geographic zones are becoming unstable?"
-    
-    **Returns**:
-    - answer: Natural language answer
-    - insights: Detailed intelligence insights
-    - recommendations: Actionable recommendations
-    - confidence: Answer confidence score
+    Phase 12: redirected to brain_gateway_internal.
+
+    كان يستدعي intelligence_orchestrator مباشرةً — الآن يمر عبر القناة الموحدة.
+    يُعيد الاستجابة الكاملة: response, decision, prediction, simulation, metadata, map_actions.
     """
-    
     try:
-        # Get database pool from request state
-        from routers.engineering_workspace_router import get_db_pool
-        db_pool = await get_db_pool()
-        
-        # Get orchestrator
-        orchestrator = get_intelligence_orchestrator(db_pool)
-        
-        # Parse question to extract focus and keywords
-        detected_focus, keywords = _parse_question(request.question)
-        
-        # Use detected focus if not explicitly provided
-        focus = request.focus_area or detected_focus
-        
-        # Build query string from keywords
-        query = " ".join(keywords) if keywords else None
-        
-        # Aggregate intelligence
-        aggregated = await orchestrator.aggregate_intelligence(
-            query=query,
-            focus_area=focus
-        )
-        
-        # Detect language (simple check)
-        arabic = any(ord(c) >= 0x0600 and ord(c) <= 0x06FF for c in request.question)
-        
-        # Format answer
-        answer = _format_answer(aggregated, request.question, arabic=arabic)
-        
-        # Convert insights to response format
-        insight_responses = [
-            IntelligenceInsightResponse(
-                insight_type=i.insight_type,
-                severity=i.severity,
-                asset_id=i.asset_id,
-                asset_name=i.asset_name,
-                asset_type=i.asset_type,
-                description=i.description,
-                evidence=i.evidence,
-                recommended_action=i.recommended_action,
-                confidence_score=i.confidence_score,
-                detected_at=i.detected_at.isoformat()
+        from brain_gateway_internal import normalize_from_hybrid_ai_router, brain_gateway_internal
+
+        # Phase 12: require X-Tenant-ID
+        tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
             )
-            for i in aggregated.insights[:50]  # Limit to 50 for response size
-        ]
-        
-        # Build response
-        response = {
-            "success": True,
-            "answer": answer,
-            "metadata": {
-                "question": request.question,
-                "detected_focus": focus,
-                "detected_keywords": keywords,
-                "total_insights": aggregated.total_insights,
-                "critical_count": aggregated.critical_count,
-                "high_count": aggregated.high_count,
-                "language": "arabic" if arabic else "english"
+
+        logger.info(f"🔍 [/api/v1/intelligence/ask] Phase 12: routing through gateway. q={request.question[:80]}")
+
+        request_data = {
+            "question":  request.question,
+            "user_id":   "api_user",
+            "tenant_id": tenant_id,
+            "channel":   "api",
+            "context":   {
+                "focus_area": request.focus_area,
+                "project_id": request.project_id,
             },
-            "insights": [i.dict() for i in insight_responses],
-            "top_risks": aggregated.top_risks,
-            "degradation_hotspots": aggregated.degradation_hotspots,
-            "failed_areas": aggregated.failed_areas,
-            "urgent_actions": aggregated.urgent_actions,
-            "confidence": 0.9,
-            "generated_at": datetime.now().isoformat()
         }
-        
-        return response
-        
+        norm = normalize_from_hybrid_ai_router(request_data)
+        result = await brain_gateway_internal(norm)
+
+        meta = result.get("metadata", {})
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
+        )
+        return {
+            "success": True,
+            "answer": result.get("response", ""),
+            "response": result.get("response", ""),
+            "decision": result.get("decision"),
+            "prediction": result.get("prediction"),
+            "simulation": result.get("simulation"),
+            "map_actions": map_actions,
+            "metadata": {
+                "question":         request.question,
+                "detected_focus":   request.focus_area,
+                "channel":          meta.get("channel"),
+                "request_id":       meta.get("request_id"),
+                "gateway":          meta.get("gateway"),
+                "orchestrator":     True,
+            },
+            "confidence": result.get("confidence", 0.9),
+            "generated_at": datetime.now().isoformat(),
+        }
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Intelligence query failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Intelligence query failed: {str(e)}")

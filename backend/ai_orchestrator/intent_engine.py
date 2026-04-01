@@ -2,17 +2,23 @@
 Intent Engine - محرك اكتشاف النوايا
 ===================================
 
-Detects user intent from natural language questions using:
-    1. Pattern matching (fast, deterministic)
-    2. Keyword extraction (semantic matching)
-    3. LLM-powered intent detection (for complex queries)
+PHASE 13: TRUE DIGITAL BRAIN
+LLM IS THE DECISION MAKER — NOT KEYWORDS.
+
+Flow:
+    1. Fast pattern matching (deterministic, sub-ms)
+    2. Keyword extraction (for known spatial/data patterns)
+    3. LLM-powered intent classification (for EVERYTHING else)
 
 Intent Categories:
-    - query: Information retrieval
-    - action: Execute operation
-    - report: Generate report
-    - analysis: Data analysis
-    - help: User assistance
+    - query:    Information retrieval (data, assets, projects)
+    - action:   Execute GIS operation (buffer, intersect, etc.)
+    - report:   Generate analytical report
+    - analysis: Deep data analysis (spatial, statistical)
+    - spatial:  GIS spatial operations (buffer, nearby, intersect)
+    - twin:     Digital twin operations (health, risk, simulation)
+    - anomaly:  Anomaly / risk detection
+    - help:     User assistance
 """
 
 import re
@@ -24,14 +30,18 @@ logger = logging.getLogger(__name__)
 
 
 class IntentType(Enum):
-    """أنواع النوايا"""
+    """أنواع النوايا — PHASE 13 EXPANDED"""
     QUERY = "query"                    # استعلام عن بيانات
     ACTION = "action"                  # تنفيذ عملية
     REPORT = "report"                  # توليد تقرير
     ANALYSIS = "analysis"              # تحليل بيانات
+    SPATIAL = "spatial"                # عمليات GIS المكانية
+    TWIN = "twin"                      # التوأم الرقمي + المحاكاة
+    ANOMALY = "anomaly"                # كشف الشذوذ والمخاطر
     HELP = "help"                      # مساعدة
     GREETING = "greeting"              # تحية
-    UNKNOWN = "unknown"                # غير معروف
+    PROCEDURE = "procedure"            # PHASE POLICY-MEM — إجراء/سياسة مؤسسية
+    UNKNOWN = "unknown"                # غير معروف — يُرسل للـ LLM
 
 
 class Intent:
@@ -64,17 +74,181 @@ class Intent:
 class IntentEngine:
     """
     محرك اكتشاف النوايا
-    
+
     Uses hybrid approach:
-    1. Fast pattern matching for common queries
-    2. Keyword extraction for semantic matching
-    3. LLM fallback for complex/ambiguous queries
+    1. Context-hint pre-check  (Phase 3 — context-aware)
+    2. Fast pattern matching for common queries
+    3. Keyword extraction for semantic matching
+    4. LLM fallback for complex/ambiguous queries
     """
-    
+
+    # ── Phase 3: Layer name → semantic asset type ──────────────────────────
+    # مفتاح الخريطة: جزء من اسم الطبقة (lower) → نوع الأصل الدلالي
+    LAYER_TO_ASSET_TYPE: Dict[str, str] = {
+        # مستشفيات
+        "hospital": "hospital",   "hospitals": "hospital",
+        "مستشفى":  "hospital",    "مستشفيات": "hospital",
+        # مدارس
+        "school":  "school",      "schools":   "school",
+        "مدرسة":   "school",      "مدارس":     "school",
+        # محطات ضخ / مياه
+        "pump":    "pump",        "pumps":     "pump",
+        "محطة ضخ": "pump",        "محطات ضخ":  "pump",
+        "water":   "water",       "مياه":      "water",
+        # طرق
+        "road":    "road",        "roads":     "road",
+        "طريق":    "road",        "طرق":       "road",
+        # مباني
+        "building":"building",    "buildings": "building",
+        "مبنى":    "building",    "مباني":     "building",
+        # كهرباء
+        "electrical":"electrical","electricity":"electrical",
+        "كهرباء":  "electrical",
+        # مساجد
+        "mosque":  "mosque",      "mosques":   "mosque",
+        "مسجد":    "mosque",      "مساجد":     "mosque",
+        # حدائق
+        "park":    "park",        "parks":     "park",
+        "حديقة":   "park",        "حدائق":     "park",
+    }
+
+    # كلمات مفتاحية تدل على نوع أصل محدد في نص السؤال ذاته
+    # إذا وُجدت → لا تطغى الطبقة على نية النص الصريح
+    SPECIFIC_ASSET_KEYWORDS: List[str] = [
+        "مستشفى", "مستشفيات", "hospital", "hospitals",
+        "مدرسة", "مدارس", "school", "schools",
+        "مسجد", "مساجد", "mosque", "mosques",
+        "طريق", "طرق", "road", "roads",
+        "محطة ضخ", "محطات ضخ", "pump", "pumps",
+        "مبنى", "مباني", "building", "buildings",
+        "حديقة", "حدائق", "park", "parks",
+    ]
+
+    # أنواع query_type الخاصة التي لا تُستبدَل بحقل الطبقة
+    SPECIFIC_QUERY_TYPES: set = {
+        "hospital_list", "hospital_beds", "hospital_staff",
+        "hospital_patients", "list_active", "list_recent",
+        "list_names", "list_with_salary", "list_with_locations",
+    }
+
     def __init__(self):
         self.patterns = self._initialize_patterns()
-        logger.info("🎯 Intent Engine initialized")
-    
+        logger.info("🎯 Intent Engine initialized (Phase 3 — context-aware)")
+
+    # ── Phase 3: Context-hint helpers ─────────────────────────────────────
+
+    def _build_context_hint(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        يبني كائن تلميح السياق من حقول context القادمة من NormalizedBrainRequest.
+        يُستدعى مرة واحدة في بداية detect() ويُمرَّر لكل دوال التحسين.
+        """
+        return {
+            "active_layer":  context.get("layer_name") or context.get("active_layer"),
+            "visible_types": context.get("visible_layers") or [],
+            "selected_type": context.get("selected_feature_type"),
+            "editing_state": context.get("editing_state"),
+            "module":        context.get("module"),
+            "project_id":    context.get("project_id"),
+        }
+
+    def _layer_to_asset_type(self, layer_name: str) -> Optional[str]:
+        """
+        يحوّل اسم الطبقة إلى نوع أصل دلالي.
+        يتحقق من تطابق جزئي (الاسم يحتوي على المفتاح أو العكس).
+        """
+        if not layer_name:
+            return None
+        ll = layer_name.lower().strip()
+        for key, asset_type in self.LAYER_TO_ASSET_TYPE.items():
+            k = key.lower()
+            if k in ll or ll in k:
+                return asset_type
+        return None
+
+    def _has_specific_asset_keyword(self, question: str) -> bool:
+        """
+        يتحقق إذا كان السؤال نفسه يذكر نوع أصل محدداً.
+        إذا نعم → لا تطغى الطبقة الحالية على نية النص الصريح.
+        """
+        q = question.lower()
+        return any(kw.lower() in q for kw in self.SPECIFIC_ASSET_KEYWORDS)
+
+    def _apply_context_hint(self, intent: Intent, context_hint: Dict[str, Any]) -> Intent:
+        """
+        Phase 3 — يُغني النية المكتشفة بمعلومات SياقGIS.
+
+        القاعدة:
+          إذا استعلام عن "assets" بشكل عام + طبقة نشطة محددة
+          → ضبط asset_type من الطبقة (أولوية: selected_type > active_layer > أول visible)
+
+        لا يُطبَّق إذا:
+          - السؤال يذكر نوع أصل صريح ("مستشفى"، "مدارس"، ...)
+          - query_type متخصص (hospital_list، hospital_beds، ...)
+          - لا توجد معلومات طبقة في context
+        """
+        if not context_hint:
+            return intent
+
+        entities  = intent.entities
+        target    = entities.get("target", "")
+        qt        = entities.get("query_type", "")
+
+        # ── CASE 1: استعلام عام عن "assets" بدون تحديد نوع ───────────────
+        if (
+            target == "assets"
+            and "asset_type" not in entities
+            and qt not in self.SPECIFIC_QUERY_TYPES
+            and not self._has_specific_asset_keyword(entities.get("question", ""))
+        ):
+            asset_type = None
+            source     = None
+
+            # أولوية 1: selected_feature_type
+            if context_hint.get("selected_type"):
+                asset_type = context_hint["selected_type"]
+                source     = "selected_feature_type"
+
+            # أولوية 2: الطبقة النشطة
+            elif context_hint.get("active_layer"):
+                asset_type = self._layer_to_asset_type(context_hint["active_layer"])
+                source     = "active_layer"
+
+            # أولوية 3: أول طبقة مرئية قابلة للتعرف
+            if not asset_type:
+                for vl in context_hint.get("visible_types", []):
+                    mapped = self._layer_to_asset_type(str(vl))
+                    if mapped:
+                        asset_type = mapped
+                        source     = "visible_layers"
+                        break
+
+            if asset_type:
+                entities["asset_type"] = asset_type
+                entities.setdefault("query_type", "count")
+                intent.metadata["context_enriched"]    = True
+                intent.metadata["asset_type_source"]   = source
+                logger.info(
+                    f"🎯 [CONTEXT_HINT] Enriched: asset_type={asset_type} (from {source})"
+                )
+
+        # ── CASE 2: سؤال حالة/وضع دون هدف محدد + selected_feature_type ──
+        elif (
+            not target
+            and context_hint.get("selected_type")
+        ):
+            entities["target"]     = "assets"
+            entities["asset_type"] = context_hint["selected_type"]
+            entities["query_type"] = "list"
+            intent.metadata["context_enriched"]  = True
+            intent.metadata["asset_type_source"] = "selected_feature_type"
+            logger.info(
+                f"🎯 [CONTEXT_HINT] Status query → asset_type={context_hint['selected_type']}"
+            )
+
+        return intent
+
+    # ── End Phase 3 helpers ────────────────────────────────────────────────
+
     def _initialize_patterns(self) -> Dict[str, List[Dict[str, Any]]]:
         """تهيئة أنماط الكشف عن النوايا"""
         return {
@@ -84,13 +258,13 @@ class IntentEngine:
             IntentType.QUERY.value: [
                 # المشاريع (Projects)
                 {
-                    "pattern": r"(كم|عدد|شن|شنو|شنهو|how many|count).*(المشاريع|المشروع|projects?)",
+                    "pattern": r"(كم|عدد|شن|شنو|شنهو|how many|count).*(المشاريع|مشاريع|projects?)",
                     "confidence": 0.98,
                     "tools": ["query_projects"],
                     "entities": {"target": "projects", "query_type": "count"}
                 },
                 {
-                    "pattern": r"(عدد|كم).*(مشاريع|مشروع|project)",
+                    "pattern": r"(عدد|كم).*(مشاريع|project)",
                     "confidence": 0.97,
                     "tools": ["query_projects"],
                     "entities": {"target": "projects", "query_type": "count"}
@@ -162,6 +336,63 @@ class IntentEngine:
                     "confidence": 0.95,
                     "tools": ["query_assets"],
                     "entities": {"target": "assets", "query_type": "list"}
+                },
+                
+                # المستشفيات والمرافق الطبية (Hospitals / GIS facilities)
+                # Catch "كم الاسرة" / "كم عدد الاسرة" (without diacritic/hamza)
+                {
+                    "pattern": r"(كم|عدد|مجموع).*(ال[او]سر[هة]|اسر[هة]|الاسرة|اسرة|أسرة|أسرّة|الاسره|سرير|سرر|beds?)",
+                    "confidence": 0.99,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_beds"}
+                },
+                {
+                    "pattern": r"(كم|عدد|مجموع|total|how many).*(أسرّة|أسرة|اسرة|الاسرة|سرير|سرر|beds?|الأسرّة)",
+                    "confidence": 0.99,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_beds"}
+                },
+                {
+                    "pattern": r"(مستشفى|مستشفيات|hospital|hospitals?).*(أسرّة|أسرة|اسرة|اسره|سرير|beds?|طاقة|capacity)",
+                    "confidence": 0.99,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_beds"}
+                },
+                {
+                    "pattern": r"(أسرّة|أسرة|اسرة|الاسرة|سرير|beds?).*(مستشفى|مستشفيات|hospital|الطبية|الصحية)",
+                    "confidence": 0.99,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_beds"}
+                },
+                {
+                    "pattern": r"(كم|عدد|مجموع|كمية).*(مستشفى|مستشفيات|hospital)",
+                    "confidence": 0.98,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_list"}
+                },
+                {
+                    "pattern": r"(اعرض|ورني|أعطني|list|show|وريني).*(مستشفيات|مستشفى|hospital)",
+                    "confidence": 0.97,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_list"}
+                },
+                {
+                    "pattern": r"(الطواقم الطبية|موظفي|طاقم|staff|عدد الموظفين).*(مستشفى|مستشفيات|hospital|الطبية)",
+                    "confidence": 0.97,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_staff"}
+                },
+                {
+                    "pattern": r"(مرضى|مرضي|patients?|زيارات).*(مستشفى|مستشفيات|hospital|الشهري)",
+                    "confidence": 0.97,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_patients"}
+                },
+                {
+                    "pattern": r"(مستشفى|مستشفيات|hospital|hospitals?)",
+                    "confidence": 0.96,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "hospital_list"}
                 },
                 
                 # الموظفون (Employees)
@@ -242,6 +473,57 @@ class IntentEngine:
                     "confidence": 0.92,
                     "tools": ["system_stats"],
                     "entities": {"target": "statistics"}
+                },
+
+                # ─── PHASE 14D: Workspace Current-Layer Queries ───────────────
+                # "ماذا يوجد في هذه الطبقة / الملف / هنا / المشروع"
+                {
+                    "pattern": r"(ماذا|ما الذي|ما\s+الذي|what('s|\s+is|\s+are)?)\s+(يوجد|موجود|في|هنا|بهذ|في\s+هذ|has|contain|exist|inside)",
+                    "confidence": 0.91,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "list"}
+                },
+                # "يحتوي هذا الملف / هذه الطبقة"
+                {
+                    "pattern": r"(يحتوي|تحتوي|محتوى|محتويات|contents?)\s*(هذ|ال|على)?",
+                    "confidence": 0.91,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "list"}
+                },
+                # "ما البيانات الموجودة" / "ما البيانات المتوفرة"
+                {
+                    "pattern": r"(ما\s+البيانات|ما\s+المعلومات|البيانات\s+الموجودة|البيانات\s+المتوفرة|what\s+data)",
+                    "confidence": 0.91,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "list"}
+                },
+                # "اعرض البيانات" / "عرض الطبقة" / "أرني ما في الطبقة"
+                {
+                    "pattern": r"(اعرض|عرض|أرني|أعرض|show|display|وريني)\s*(البيانات|الطبقة|الملف|المحتوى|هنا|ما\s+في)?",
+                    "confidence": 0.90,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "list"}
+                },
+                # "كم عدد المدارس / المساجد / المباني / النقاط / العناصر"
+                {
+                    "pattern": r"(كم|عدد|how many|count)\s+(المدارس|مدارس|المساجد|مساجد|المباني|مباني|النقاط|نقاط|العناصر|عناصر|الكائنات|schools?|mosques?|buildings?|points?|features?|elements?)",
+                    "confidence": 0.97,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "count"}
+                },
+                # "كم عدد" + سياق طبقة (generic fallback) — معالجة لاحقاً بـ context enrichment
+                {
+                    "pattern": r"^(كم\s+عدد|عدد|كم\s+في|how many\s+in)\s+.{1,40}$",
+                    "confidence": 0.88,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "count"}
+                },
+                # "ما هو محتوى هذا المشروع" / "ما في المشروع"
+                {
+                    "pattern": r"(في\s+المشروع|في\s+هذا\s+المشروع|في\s+هذه\s+الطبقة|in\s+this\s+(project|layer))",
+                    "confidence": 0.90,
+                    "tools": ["query_assets"],
+                    "entities": {"target": "assets", "query_type": "list"}
                 },
             ],
             
@@ -331,52 +613,312 @@ class IntentEngine:
                     "entities": {"help_requested": True}
                 },
             ],
+
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # PHASE POLICY-MEM: PROCEDURE / POLICY PATTERNS
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            IntentType.PROCEDURE.value: [
+                # إجراءات / خطوات
+                {
+                    "pattern": r"(كيف|طريقة|خطوات|إجراء|إجراءات|ما هي خطوات|how to|procedure|steps)",
+                    "confidence": 0.90,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True}
+                },
+                # متطلبات / وثائق
+                {
+                    "pattern": r"(ما هي|ما هو|ما\s+المطلوب|متطلبات|مستندات|وثائق|أوراق|"
+                               r"requirements?|documents?|what.*need|what.*require)",
+                    "confidence": 0.88,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True}
+                },
+                # تراخيص / تصاريح
+                {
+                    "pattern": r"(ترخيص|تصريح|رخصة|تراخيص|تصاريح|license|permit|approval)",
+                    "confidence": 0.90,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True, "topic_hint": "ترخيص"}
+                },
+                # سياسة / لوائح / تعليمات
+                {
+                    "pattern": r"(سياسة|لائحة|تعليمات|اشتراطات|اشتراط|policy|regulation|"
+                               r"instructions|criteria|conditions)",
+                    "confidence": 0.87,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True}
+                },
+                # موافقات / صلاحيات إدارية
+                {
+                    "pattern": r"(موافقة|اعتماد|صلاحية|من يوافق|من يعتمد|approval process|"
+                               r"who approves|authorized by)",
+                    "confidence": 0.86,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True}
+                },
+                # رسوم / تكاليف رسمية
+                {
+                    "pattern": r"(رسوم|تكلفة|كم تكلف|fees?|cost|charges?|how much.*cost)",
+                    "confidence": 0.83,
+                    "tools": ["policy_memory"],
+                    "entities": {"procedure_query": True, "topic_hint": "رسوم"}
+                },
+            ],
+            
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # PHASE 13: SPATIAL PATTERNS (مكانية / GIS)
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            IntentType.SPATIAL.value: [
+                {
+                    "pattern": r"(حرم|نطاق|دائرة|buffer)\s+(\d+)\s*(م|متر|meter|m|km|كيلو)?",
+                    "confidence": 0.99,
+                    "tools": ["spatial_buffer"],
+                    "entities": {"operation": "buffer", "action": "buffer"}
+                },
+                {
+                    "pattern": r"(ارسم|draw).*(حرم|نطاق|buffer|دائرة)",
+                    "confidence": 0.98,
+                    "tools": ["spatial_buffer"],
+                    "entities": {"operation": "buffer", "action": "draw_buffer"}
+                },
+                {
+                    "pattern": r"(ابحث|بحث|أقرب|قريب|nearby)\s+(\d+)\s*(م|متر|meter|m)?",
+                    "confidence": 0.98,
+                    "tools": ["spatial_nearby"],
+                    "entities": {"operation": "nearby", "action": "nearby"}
+                },
+                {
+                    "pattern": r"(أقرب|قريب|nearest|closest)\s+\w*(مستشفى|مدرسة|محطة|مبنى|مرفق|hospital|school|station)",
+                    "confidence": 0.97,
+                    "tools": ["spatial_nearby"],
+                    "entities": {"operation": "nearby", "action": "nearest"}
+                },
+                {
+                    "pattern": r"(داخل|within|تقاطع|intersect).*(المنطقة|الحدود|polygon|area)",
+                    "confidence": 0.97,
+                    "tools": ["spatial_intersect"],
+                    "entities": {"operation": "intersect", "action": "intersect"}
+                },
+                {
+                    "pattern": r"(كم|عدد).*(مبنى|عناصر|أصول|نقاط).*(داخل|within|حرم|نطاق)",
+                    "confidence": 0.97,
+                    "tools": ["spatial_count_within"],
+                    "entities": {"operation": "count_within", "query_type": "count"}
+                },
+                {
+                    "pattern": r"(أين|where|موقع|location).*(مستشفى|مدرسة|مبنى|طريق|hospital|school)",
+                    "confidence": 0.95,
+                    "tools": ["spatial_locate", "query_assets"],
+                    "entities": {"operation": "locate", "query_type": "location"}
+                },
+                {
+                    "pattern": r"(خريطة حرارية|heatmap|كثافة|density)",
+                    "confidence": 0.95,
+                    "tools": ["spatial_heatmap"],
+                    "entities": {"operation": "heatmap", "action": "heatmap"}
+                },
+                {
+                    "pattern": r"(تقاطع|overlap|تتقاطع).*(طبقات|layers?|مناطق)",
+                    "confidence": 0.93,
+                    "tools": ["spatial_intersect"],
+                    "entities": {"operation": "layer_intersect"}
+                },
+            ],
+            
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # PHASE 13: DIGITAL TWIN / SIMULATION (توأم رقمي)
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            IntentType.TWIN.value: [
+                {
+                    "pattern": r"(صحة|health).*(البنية|الأصول|الشبكة|infrastructure|assets?)",
+                    "confidence": 0.97,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "health_check", "target": "infrastructure"}
+                },
+                {
+                    "pattern": r"(محاكاة|simulation|simulate).*(تدفق|حركة|سيناريو|scenario)",
+                    "confidence": 0.96,
+                    "tools": ["simulation_engine"],
+                    "entities": {"operation": "simulate"}
+                },
+                {
+                    "pattern": r"(التوأم الرقمي|digital twin|twin)",
+                    "confidence": 0.95,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "twin_status"}
+                },
+                {
+                    "pattern": r"(توقع|predict|تنبؤ|forecast).*(عطل|فشل|تدهور|failure|degradation)",
+                    "confidence": 0.95,
+                    "tools": ["digital_twin_health", "early_warning"],
+                    "entities": {"operation": "predict_failure"}
+                },
+            ],
+            
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # PHASE 13: ANOMALY / RISK DETECTION (شذوذ ومخاطر)
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            IntentType.ANOMALY.value: [
+                {
+                    "pattern": r"(خطر|مخاطر|risk|risks?).*(هذه المنطقة|المشروع|الأصول|here|area)",
+                    "confidence": 0.98,
+                    "tools": ["risk_assessment", "early_warning"],
+                    "entities": {"operation": "risk_analysis", "target": "area"}
+                },
+                {
+                    "pattern": r"(هل هناك|هل يوجد|is there).*(خطر|مشكلة|شذوذ|risk|anomaly|problem)",
+                    "confidence": 0.97,
+                    "tools": ["risk_assessment", "early_warning"],
+                    "entities": {"operation": "risk_check"}
+                },
+                {
+                    "pattern": r"(إنذار|تحذير|alert|warning|early warning).*(مبكر|مخاطر)?",
+                    "confidence": 0.96,
+                    "tools": ["early_warning"],
+                    "entities": {"operation": "early_warning"}
+                },
+                {
+                    "pattern": r"(شذوذ|anomal|غير طبيعي|abnormal).*(بيانات|قراءات|data|readings?)",
+                    "confidence": 0.95,
+                    "tools": ["anomaly_detection", "early_warning"],
+                    "entities": {"operation": "anomaly_detection"}
+                },
+                {
+                    "pattern": r"(تقييم|assess|تحليل).*(مخاطر|risks?|أمان|safety)",
+                    "confidence": 0.94,
+                    "tools": ["risk_assessment"],
+                    "entities": {"operation": "risk_assessment"}
+                },
+            ],
         }
     
     def detect(self, question: str, context: Dict[str, Any] = None) -> Intent:
         """
-        كشف النية من السؤال
-        
-        Args:
-            question: السؤال من المستخدم
-            context: سياق إضافي (اختياري)
-        
-        Returns:
-            Intent: النية المكتشفة مع مستوى الثقة
+        Phase 3: كشف النية — Context-Aware + Pattern + Keyword + LLM
+
+        Flow:
+        0. Context-driven status query check (Phase 3 — NEW)
+        1. Fast pattern matching (ms-level)
+        2. Keyword extraction (spatial/data/risk/twin)
+        3. LLM classification fallback
         """
         logger.info(f"🎯 Detecting intent for: {question[:50]}...")
-        
+
+        context        = context or {}
+        context_hint   = self._build_context_hint(context)
         question_lower = question.lower()
-        
-        # Pattern matching للكشف السريع
+
+        # ── STAGE 0: Context-driven status/condition query (Phase 3) ──────
+        # إذا يوجد selected_feature_type والسؤال قصير يسأل عن الحالة/الوضع
+        # → يُحدد النوع من السياق فوراً دون الحاجة لمطابقة نمط
+        if context_hint.get("selected_type"):
+            status_keywords = [
+                "حالة", "حاله", "وضع", "حالته", "حالتها",
+                "وضعه", "وضعها", "status", "condition",
+                "ما هو", "ما هي", "كيف", "هل",
+            ]
+            is_short_status_q = (
+                len(question.strip()) < 30
+                and any(kw in question_lower for kw in status_keywords)
+            )
+            if is_short_status_q:
+                logger.info(
+                    f"🎯 [STAGE_0] Short status query + selected_type={context_hint['selected_type']}"
+                )
+                intent = Intent(
+                    intent_type=IntentType.QUERY,
+                    confidence=0.92,
+                    entities={
+                        "target":     "assets",
+                        "asset_type": context_hint["selected_type"],
+                        "query_type": "list",
+                        "question":   question,
+                    },
+                    suggested_tools=["query_assets"],
+                    metadata={
+                        "method":        "context_status",
+                        "selected_type": context_hint["selected_type"],
+                    },
+                )
+                return self._apply_context_hint(intent, context_hint)
+
+        # ── STAGE 1: Fast pattern matching ────────────────────────────
         for intent_type_str, patterns in self.patterns.items():
             for pattern_info in patterns:
                 match = re.search(pattern_info["pattern"], question_lower, re.IGNORECASE)
                 if match:
-                    logger.info(f"✅ Matched pattern: {intent_type_str} (confidence: {pattern_info['confidence']})")
-                    return Intent(
+                    logger.info(f"✅ [PATTERN] Matched: {intent_type_str} (conf: {pattern_info['confidence']})")
+                    entities_with_q = {**pattern_info["entities"], "question": question}
+                    intent = Intent(
                         intent_type=IntentType(intent_type_str),
                         confidence=pattern_info["confidence"],
-                        entities=pattern_info["entities"],
+                        entities=entities_with_q,
                         suggested_tools=pattern_info["tools"],
-                        metadata={"match": match.group(0), "method": "pattern"}
+                        metadata={"match": match.group(0), "method": "pattern"},
                     )
-        
-        # Keyword extraction للاستعلامات البسيطة
+                    # Phase 3: enrich with context where applicable
+                    return self._apply_context_hint(intent, context_hint)
+
+        # ── STAGE 2: Keyword extraction ───────────────────────────────
         intent = self._extract_from_keywords(question_lower)
         if intent.confidence > 0.6:
-            logger.info(f"✅ Detected from keywords: {intent.intent_type.value}")
-            return intent
-        
-        # Default: غير معروف
-        logger.warning(f"⚠️ Unknown intent for: {question[:50]}")
-        return Intent(
+            logger.info(f"✅ [KEYWORD] Detected: {intent.intent_type.value} (conf: {intent.confidence})")
+            intent.entities["question"] = question
+            # Phase 3: enrich with context
+            return self._apply_context_hint(intent, context_hint)
+
+        # ── STAGE 3: LLM-powered classification fallback ──────────────
+        logger.info(f"🧠 [LLM_CLASSIFY] Routing to LLM decision maker for: {question[:40]}")
+
+        # ── STAGE 2.5: Layer-context workspace fallback ───────────────
+        # If we still have UNKNOWN intent but the request comes from GIS workspace
+        # with an active layer_id, treat generic queries as current-layer asset queries.
+        _layer_id   = context.get("layer_id")
+        _project_id = context.get("project_id")
+        _layer_name = context.get("layer_name") or context.get("active_layer")
+        if (_layer_id or _project_id) and _layer_name:
+            _workspace_query_hints = [
+                "كم", "عدد", "ما", "ماذا", "يحتوي", "يوجد", "موجود",
+                "اعرض", "عرض", "أرني", "بيانات", "محتوى", "المحتوى",
+                "show", "list", "what", "how many", "count", "display",
+            ]
+            if any(h in question_lower for h in _workspace_query_hints):
+                _asset_type = self._layer_to_asset_type(_layer_name)
+                _entities: Dict[str, Any] = {
+                    "target": "assets",
+                    "query_type": "list",
+                    "question": question,
+                }
+                if _asset_type:
+                    _entities["asset_type"] = _asset_type
+                logger.info(
+                    f"🎯 [STAGE_2.5] Layer-context fallback: layer={_layer_name} "
+                    f"asset_type={_asset_type} project={_project_id}"
+                )
+                return Intent(
+                    intent_type=IntentType.QUERY,
+                    confidence=0.82,
+                    entities=_entities,
+                    suggested_tools=["query_assets"],
+                    metadata={
+                        "method":            "layer_context_fallback",
+                        "layer_id":          _layer_id,
+                        "layer_name":        _layer_name,
+                        "context_enriched":  bool(_asset_type),
+                        "asset_type_source": "active_layer_fallback",
+                    },
+                )
+        # ─────────────────────────────────────────────────────────────
+        intent = Intent(
             intent_type=IntentType.UNKNOWN,
             confidence=0.3,
-            entities={},
-            suggested_tools=[],
-            metadata={"method": "default"}
+            entities={"question": question},
+            suggested_tools=["llm_decide"],
+            metadata={"method": "llm_fallback", "needs_llm_routing": True},
         )
+        # Phase 3: even UNKNOWN benefits from context enrichment
+        return self._apply_context_hint(intent, context_hint)
+
     
     def _extract_from_keywords(self, question: str) -> Intent:
         """استخراج النية من الكلمات المفتاحية - ENHANCED"""
@@ -395,8 +937,8 @@ class IntentEngine:
             tools = []
             confidence = 0.85  # ثقة معقولة
             
-            # المشاريع (Projects)
-            if any(word in question for word in ["مشاريع", "مشروع", "project"]):
+            # المشاريع (Projects) — only plural "مشاريع" to avoid matching "في المشروع" as context
+            if any(word in question for word in ["مشاريع", "projects"]):
                 tools.append("query_projects")
                 entities["target"] = "projects"
                 confidence = 0.90
@@ -405,6 +947,23 @@ class IntentEngine:
                 if any(word in question for word in ["نشط", "نشطة", "فعال", "فعالة", "active"]):
                     entities["status"] = "active"
                     confidence = 0.92
+            
+            # المستشفيات - أعلى أولوية قبل الأصول العامة (Hospitals - higher priority)
+            elif any(word in question for word in ["مستشفى", "مستشفيات", "hospital", "hospitals",
+                                                   "أسرّة", "أسرة", "اسرة", "الاسرة", "سرير", "سرر", "beds", "bed",
+                                                   "مرضى", "patients", "منشآت صحية", "مرفق طبي"]):
+                tools.append("query_assets")
+                entities["target"] = "assets"
+                confidence = 0.95
+                # Detect sub-query type
+                if any(w in question for w in ["أسرّة", "أسرة", "اسرة", "الاسرة", "سرير", "سرر", "beds", "bed", "طاقة", "capacity"]):
+                    entities["query_type"] = "hospital_beds"
+                elif any(w in question for w in ["مرضى", "patients", "زيارات"]):
+                    entities["query_type"] = "hospital_patients"
+                elif any(w in question for w in ["طاقم", "staff", "موظفي"]):
+                    entities["query_type"] = "hospital_staff"
+                else:
+                    entities["query_type"] = "hospital_list"
             
             # الأصول (Assets)
             elif any(word in question for word in ["أصول", "أصل", "asset", "معدات", "equipment"]):

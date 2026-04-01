@@ -14,7 +14,7 @@ Created: 2026-03-17
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
@@ -72,7 +72,7 @@ class AIRequest(BaseModel):
 
 
 class AIResponse(BaseModel):
-    """رد AI"""
+    """رد AI — Phase 13D: structured error contract (no hardcoded fallback text)"""
     success: bool
     answer: Optional[str] = None
     data: Optional[List[Dict[str, Any]]] = None
@@ -80,9 +80,17 @@ class AIResponse(BaseModel):
     mode_used: Optional[str] = None
     confidence: Optional[float] = None
     processing_time_ms: Optional[int] = None
-    error: Optional[str] = None
+    # Phase 13D: error is now a structured dict, not a raw string
+    error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
     from_cache: Optional[bool] = Field(default=False, description="هل النتيجة من Cache؟")
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
+    metadata: Optional[Dict[str, Any]] = None  # Phase 1B.5: gateway trace
+    # Phase 12: unified response contract — no channel strips these
+    response: Optional[str] = None                      # alias of answer for gateway compat
+    decision: Optional[Dict[str, Any]] = None           # Phase 10: grounded decision
+    prediction: Optional[Dict[str, Any]] = None         # Phase 11A: trend prediction
+    simulation: Optional[Dict[str, Any]] = None         # Phase 11B: scenario simulation
+    map_actions: Optional[List[Dict[str, Any]]] = None  # map commands
 
 
 class ReportRequest(BaseModel):
@@ -413,349 +421,195 @@ async def save_conversation(
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @router.post("/ask", response_model=AIResponse)
-async def ai_ask(request: AIRequest):
+async def ai_ask(request: AIRequest, http_request: Request = None):
     """
-    🚀 الواجهة الموحدة للذكاء الاصطناعي الهجين
-    
-    **الأوضاع المتاحة:**
-    - `auto`: اكتشاف تلقائي للوضع المناسب (افتراضي)
-    - `sql`: استعلام قاعدة البيانات فقط
-    - `chat`: محادثة عامة
-    - `report`: توليد تقارير احترافية
-    
-    **أمثلة:**
-    - "كم عدد المشاريع النشطة؟" → SQL
-    - "تقرير عن أداء الموظفين" → Report
-    - "ما هي أفضل ممارسات الإدارة؟" → Chat
+    Phase 1B → Phase 12: هذا الـ endpoint يُمرِّر الطلب عبر brain_gateway_internal().
+    Phase 12: X-Tenant-ID extracted from header; full response contract returned.
+
+    القناة المعروفة: Telegram + أي استدعاء API مباشر.
     """
-    start_time = datetime.now()
-    
-    # التحقق من التهيئة
-    if not llm_manager or not sql_engine or not report_gen:
-        initialize_hybrid_ai()
-        if not llm_manager:
-            raise HTTPException(status_code=500, detail="Hybrid AI not initialized")
-    
+    from datetime import datetime as _dt
+    _start = _dt.now()
+
     try:
-        # تحديد الوضع
-        mode = request.mode
-        if mode == "auto":
-            mode = classify_query(request.question)
-        
-        logger.info(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-        logger.info(f"📌 السؤال: {request.question}")
-        logger.info(f"🎯 الوضع: {mode}")
-        logger.info(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-        
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        # 💾 Cache Check: فحص الذاكرة المؤقتة
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        cached_result = cache_manager.get(
-            question=request.question,
-            mode=mode,
-            context=request.context
+        from brain_gateway_internal import normalize_from_hybrid_ai_router, brain_gateway_internal
+
+        # Phase 12: extract tenant_id from header (required by gateway)
+        tenant_id = None
+        if http_request is not None:
+            tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
+            )
+
+        logger.info(f"📡 [/api/v1/ai/ask] Phase 12 question={request.question[:80]} user={request.user_id}")
+
+        request_data = {
+            "question":  request.question,
+            "user_id":   str(request.user_id or "api_user"),
+            "tenant_id": tenant_id,
+            "context":   request.context,
+            "channel":   request.context.get("channel", "api") if isinstance(request.context, dict) else "api",
+        }
+        norm = normalize_from_hybrid_ai_router(request_data)
+
+        result = await brain_gateway_internal(norm)
+
+        processing_time = int((_dt.now() - _start).total_seconds() * 1000)
+        meta = result.get("metadata", {})
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
         )
-        
-        if cached_result:
-            processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-            logger.info(f"✅ Returning CACHED result (saved {processing_time}ms + API cost)")
-            
-            # إضافة معلومة أن النتيجة من Cache
-            cached_result["processing_time_ms"] = processing_time
-            cached_result["from_cache"] = True
-            
-            return AIResponse(**cached_result)
-        
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        # SQL Mode: استعلام قاعدة البيانات
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        if mode == "sql":
-            result = await sql_engine.ask(request.question)
-            
-            processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-            
-            response_data = {
-                "success": result["success"],
-                "answer": result.get("answer"),
-                "data": result.get("data"),
-                "sql": result.get("sql"),
-                "mode_used": "sql",
-                "confidence": 0.98 if result["success"] else 0.5,
-                "processing_time_ms": processing_time,
-                "error": result.get("error"),
-                "from_cache": False
-            }
-            
-            # 💾 تخزين في Cache (فقط عند النجاح)
-            if result["success"]:
-                cache_manager.set(
-                    question=request.question,
-                    data=response_data,
-                    mode=mode,
-                    context=request.context
-                )
-            
-            # 💬 حفظ المحادثة في قاعدة البيانات
-            await save_conversation(
-                question=request.question,
-                answer=response_data["answer"],
-                mode=mode,
-                user_id=request.user_id,
-                sql=response_data.get("sql"),
-                sql_success=result["success"],
-                confidence=response_data["confidence"],
+        # Phase 13D: extract response text — do NOT set a hardcoded fallback string
+        from ai_orchestrator.response_contract import extract_brain_response, ErrorCode
+        answer_text = extract_brain_response(result)
+        if answer_text is None:
+            return AIResponse(
+                success=False,
+                answer=None,
+                response=None,
+                mode_used="error",
                 processing_time_ms=processing_time,
-                from_cache=False,
-                metadata=request.context
+                error={
+                    "code":    ErrorCode.LLM_EMPTY_OUTPUT.value,
+                    "message": "brain_gateway returned no response text",
+                    "details": None,
+                },
+                metadata={
+                    "request_id":      meta.get("request_id"),
+                    "source_endpoint": meta.get("source_endpoint"),
+                    "gateway":         meta.get("gateway"),
+                    "orchestrator":    True,
+                },
             )
-            
-            return AIResponse(**response_data)
-        
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        # Report Mode: توليد تقارير
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        elif mode == "report":
-            # محاولة جلب بيانات من قاعدة البيانات
-            data = None
-            try:
-                data_query = "إحصائيات شاملة: عدد المشاريع، الموظفين، الأصول"
-                data_result = await sql_engine.execute_raw(
-                    "SELECT 'projects' as type, COUNT(*) as count FROM workspace.projects UNION ALL "
-                    "SELECT 'employees', COUNT(*) FROM workspace.employees UNION ALL "
-                    "SELECT 'assets', COUNT(*) FROM workspace.assets;"
-                )
-                
-                if data_result["success"]:
-                    data = {"statistics": data_result["data"]}
-            except:
-                logger.warning("⚠️ لم يتم جلب بيانات إضافية للتقرير")
-            
-            # توليد التقرير
-            report = await report_gen.generate(
-                topic=request.question,
-                data=data or request.context,
-                report_type="comprehensive"
-            )
-            
-            processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-            
-            response_data = {
-                "success": True,
-                "answer": report,
-                "mode_used": "report",
-                "confidence": 0.95,
-                "processing_time_ms": processing_time,
-                "from_cache": False
-            }
-            
-            # 💾 تخزين في Cache
-            cache_manager.set(
-                question=request.question,
-                data=response_data,
-                mode=mode,
-                context=request.context
-            )
-            
-            # 💬 حفظ المحادثة في قاعدة البيانات
-            await save_conversation(
-                question=request.question,
-                answer=report,
-                mode=mode,
-                user_id=request.user_id,
-                confidence=response_data["confidence"],
-                processing_time_ms=processing_time,
-                from_cache=False,
-                metadata=request.context
-            )
-            
-            return AIResponse(**response_data)
-        
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        # Chat Mode: محادثة عامة (Context-Aware)
-        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        else:
-            # 🎯 استخدام Context-Aware System Prompt
-            system_prompt = get_context_system_prompt(request.context)
-            
-            logger.info(f"🎨 Using context mode: {request.context.get('active_mode', 'generic') if request.context else 'generic'}")
-            
-            response = await llm_manager.smart_generate(
-                request.question,
-                task_type="creative",
-                system_prompt=system_prompt
-            )
-            
-            processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-            
-            response_data = {
-                "success": True,
-                "answer": response,
-                "mode_used": "chat",
-                "confidence": 0.85,
-                "processing_time_ms": processing_time,
-                "from_cache": False
-            }
-            
-            # 💾 تخزين في Cache
-            cache_manager.set(
-                question=request.question,
-                data=response_data,
-                mode=mode,
-                context=request.context
-            )
-            
-            # 💬 حفظ المحادثة في قاعدة البيانات
-            await save_conversation(
-                question=request.question,
-                answer=response,
-                mode=mode,
-                user_id=request.user_id,
-                confidence=response_data["confidence"],
-                processing_time_ms=processing_time,
-                from_cache=False,
-                metadata=request.context
-            )
-            
-            return AIResponse(**response_data)
-    
+
+        return AIResponse(
+            success=True,
+            answer=answer_text,
+            response=answer_text,           # Phase 12: gateway-compatible field
+            mode_used="orchestrator",
+            confidence=result.get("confidence", 0.85),
+            processing_time_ms=processing_time,
+            from_cache=False,
+            metadata={
+                "request_id":      meta.get("request_id"),
+                "source_endpoint": meta.get("source_endpoint"),
+                "channel":         meta.get("channel"),
+                "gateway":         meta.get("gateway"),
+                "orchestrator":    True,
+            },
+            # Phase 12: full contract — never stripped
+            decision=result.get("decision"),
+            prediction=result.get("prediction"),
+            simulation=result.get("simulation"),
+            map_actions=map_actions,
+        )
+
     except Exception as e:
-        logger.error(f"❌ خطأ في Hybrid AI: {e}", exc_info=True)
-        
-        processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-        
+        logger.error(f"❌ [/api/v1/ai/ask] error: {e}", exc_info=True)
+        from datetime import datetime as _dt2
+        processing_time = int((_dt2.now() - _start).total_seconds() * 1000)
+        # Phase 13D: structured error — no raw string error field
         return AIResponse(
             success=False,
-            error=str(e),
-            mode_used=request.mode,
-            processing_time_ms=processing_time
+            error={
+                "code":    "system_error",
+                "message": str(e),
+                "details": None,
+            },
+            mode_used="error",
+            processing_time_ms=processing_time,
         )
 
 
 @router.post("/stream")
 async def ai_ask_stream(request: AIRequest):
     """
-    🌊 الواجهة الموحدة مع Streaming (تدفق مباشر)
-    
-    **الميزة:** الرد يصل كلمة بكلمة (مثل ChatGPT) بدلاً من الانتظار للرد الكامل
-    
-    **الأوضاع المدعومة:**
-    - `chat`: محادثة عامة (مع streaming)
-    - `auto`: يتم تصنيف السؤال، وإذا كان chat، يتم streaming
-    
-    **ملاحظة:** SQL و Report لا يدعمان streaming (سيتم الرد العادي)
+    DISABLED — Phase 12 Security Enforcement.
+
+    هذا الـ endpoint أُغلق لأنه كان يستدعي LLM مباشرةً في وضع "chat" دون المرور بـ brain_gateway_internal.
+    لا يمر عبر orchestrator أو أي طبقة حماية.
+
+    الحل البديل: استخدم POST /api/v1/ask
     """
-    # التحقق من التهيئة
-    if not llm_manager or not sql_engine or not report_gen:
-        initialize_hybrid_ai()
-        if not llm_manager:
-            raise HTTPException(status_code=500, detail="Hybrid AI not initialized")
-    
-    # تحديد الوضع
-    mode = request.mode
-    if mode == "auto":
-        mode = classify_query(request.question)
-    
-    logger.info(f"🌊 Streaming Mode: {mode}")
-    
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # Chat Mode: محادثة عامة مع Streaming
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    if mode == "chat":
-        system_prompt = """أنت مساعد ذكي ومفيد لنظام الموظفين الرقميين.
-
-⚡ دورك:
-- الرد على الأسئلة العامة بالعربية الفصحى
-- تقديم المساعدة والنصائح
-- شرح المفاهيم بطريقة واضحة
-- استخدام إيموجي مناسب
-
-⚠️ قواعد:
-- كن مهذباً ومحترماً
-- كن دقيقاً ومختصراً
-- لا تخترع معلومات
-"""
-        
-        async def generate_stream():
-            """Generator للـ streaming response"""
-            try:
-                async for chunk in llm_manager.groq_generate_stream(
-                    request.question,
-                    system_prompt=system_prompt,
-                    temperature=0.7
-                ):
-                    # إرسال كل chunk كـ Server-Sent Event (SSE)
-                    yield f"data: {json.dumps({'chunk': chunk})}\n\n"
-                
-                # إشارة نهاية الـ stream
-                yield f"data: {json.dumps({'done': True})}\n\n"
-                
-            except Exception as e:
-                logger.error(f"❌ خطأ في Streaming: {e}")
-                yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        
-        return StreamingResponse(
-            generate_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no"  # تعطيل buffering في nginx
-            }
-        )
-    
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # SQL/Report: استخدام /ask العادي (لا يدعم streaming)
-    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    else:
-        # إعادة توجيه إلى /ask العادي
-        return await ai_ask(request)
+    logger.warning(
+        f"⛔ [PHASE12] محاولة وصول إلى /api/v1/ai/stream المغلق — question={str(request.question)[:80]}"
+    )
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "هذا الـ endpoint مغلق (Phase 12 — AI Channel Unification). "
+            "استخدم POST /api/v1/ask لإجراء استعلاماتك."
+        ),
+    )
 
 
 @router.post("/report", response_model=AIResponse)
-async def generate_report(request: ReportRequest):
+async def generate_report(request: ReportRequest, http_request: Request):
     """
-    📊 توليد تقرير احترافي منظم
-    
-    **أنواع التقارير:**
-    - `comprehensive`: تقرير شامل مفصل
-    - `executive`: ملخص تنفيذي مختصر
-    - `analytical`: تقرير تحليلي متعمق
+    Phase 12: redirected to brain_gateway_internal.
+
+    كان يستدعي ReportGenerator مباشرةً — الآن يمر عبر القناة الموحدة.
+    topic يُستخدم كـ question للـ orchestrator.
     """
-    start_time = datetime.now()
-    
-    if not report_gen:
-        initialize_hybrid_ai()
-        if not report_gen:
-            raise HTTPException(status_code=500, detail="Report Generator not initialized")
-    
     try:
-        report = await report_gen.generate(
-            topic=request.topic,
-            data=request.data,
-            report_type=request.report_type
+        from brain_gateway_internal import normalize_from_hybrid_ai_router, brain_gateway_internal
+
+        # Phase 12: require X-Tenant-ID
+        tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
+            )
+
+        logger.info(f"📊 [/api/v1/ai/report] Phase 12: routing through gateway. topic={request.topic[:80]}")
+
+        request_data = {
+            "question": f"أعد تقريراً عن: {request.topic}",
+            "user_id":   "api_user",
+            "tenant_id": tenant_id,
+            "context":   request.data or {},
+            "channel":   "api",
+        }
+        norm = normalize_from_hybrid_ai_router(request_data)
+        from datetime import datetime as _dt
+        _start = _dt.now()
+        result = await brain_gateway_internal(norm)
+        processing_time = int((_dt.now() - _start).total_seconds() * 1000)
+
+        meta = result.get("metadata", {})
+        answer_text = result.get("response", "تعذر توليد التقرير")
+        map_actions = (
+            result.get("map_actions")
+            or result.get("actions")
+            or result.get("map_commands")
+            or None
         )
-        
-        processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-        
         return AIResponse(
             success=True,
-            answer=report,
+            answer=answer_text,
+            response=answer_text,
             mode_used=f"report_{request.report_type}",
-            confidence=0.95,
-            processing_time_ms=processing_time
+            confidence=result.get("confidence", 0.95),
+            processing_time_ms=processing_time,
+            metadata=meta,
+            decision=result.get("decision"),
+            prediction=result.get("prediction"),
+            simulation=result.get("simulation"),
+            map_actions=map_actions,
         )
-    
+
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ خطأ في توليد التقرير: {e}")
-        
-        processing_time = int((datetime.now() - start_time).total_seconds() * 1000)
-        
-        return AIResponse(
-            success=False,
-            error=str(e),
-            mode_used=f"report_{request.report_type}",
-            processing_time_ms=processing_time
-        )
+        logger.error(f"❌ [/api/v1/ai/report] error: {e}")
+        raise HTTPException(status_code=500, detail=f"خطأ في توليد التقرير: {str(e)}")
 
 
 @router.get("/models")
@@ -775,55 +629,31 @@ async def list_models():
 @router.post("/test/deepseek")
 async def test_deepseek(request: AIRequest):
     """
-    🧪 اختبار DeepSeek المحلي مباشرة
+    DISABLED — Phase 12 Security Enforcement.
+
+    هذا الـ endpoint أُغلق لأنه يستدعي DeepSeek مباشرةً دون المرور بـ brain_gateway_internal.
+    الحل البديل: استخدم POST /api/v1/ask
     """
-    if not llm_manager:
-        initialize_hybrid_ai()
-        if not llm_manager:
-            raise HTTPException(status_code=500, detail="LLM Manager not initialized")
-    
-    try:
-        response = await llm_manager.deepseek_generate(request.question)
-        
-        return {
-            "success": True,
-            "response": response,
-            "source": "deepseek_local",
-            "available": llm_manager.deepseek_available
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e),
-            "source": "deepseek_local"
-        }
+    logger.warning(f"⛔ [PHASE12] محاولة وصول إلى /test/deepseek المغلق")
+    raise HTTPException(
+        status_code=403,
+        detail="هذا الـ endpoint مغلق (Phase 12). استخدم POST /api/v1/ask.",
+    )
 
 
 @router.post("/test/groq")
 async def test_groq(request: AIRequest):
     """
-    🧪 اختبار Groq مباشرة
+    DISABLED — Phase 12 Security Enforcement.
+
+    هذا الـ endpoint أُغلق لأنه يستدعي Groq مباشرةً دون المرور بـ brain_gateway_internal.
+    الحل البديل: استخدم POST /api/v1/ask
     """
-    if not llm_manager:
-        initialize_hybrid_ai()
-        if not llm_manager:
-            raise HTTPException(status_code=500, detail="LLM Manager not initialized")
-    
-    try:
-        response = await llm_manager.groq_generate(request.question)
-        
-        return {
-            "success": True,
-            "response": response,
-            "source": "groq_cloud",
-            "model": llm_manager.groq_model
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e),
-            "source": "groq_cloud"
-        }
+    logger.warning(f"⛔ [PHASE12] محاولة وصول إلى /test/groq المغلق")
+    raise HTTPException(
+        status_code=403,
+        detail="هذا الـ endpoint مغلق (Phase 12). استخدم POST /api/v1/ask.",
+    )
 
 
 @router.post("/sql/direct")
@@ -831,21 +661,25 @@ async def execute_sql_direct(
     sql: str = Query(..., description="استعلام SQL مباشر")
 ):
     """
-    ⚠️ تنفيذ SQL مباشر (للاختبار فقط)
+    🔒 DISABLED — Phase 1B Security Fix
+
+    هذا الـ endpoint أُغلق نهائياً لأسباب أمنية:
+    - تنفيذ SQL خام = ثغرة SQL Injection مباشرة
+    - لا يمر عبر orchestrator أو أي طبقة حماية
+    - يُعيد 403 دائماً بغض النظر عن المُدخلات
+
+    الحل البديل: استخدم POST /api/v1/ask مع سؤال طبيعي.
     """
-    if not sql_engine:
-        initialize_hybrid_ai()
-        if not sql_engine:
-            raise HTTPException(status_code=500, detail="SQL Engine not initialized")
-    
-    try:
-        result = await sql_engine.execute_raw(sql)
-        return result
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e)
-        }
+    logger.warning(
+        f"⛔ [SECURITY] محاولة الوصول إلى /sql/direct المغلق — sql={str(sql)[:80]}"
+    )
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "هذا الـ endpoint مغلق لأسباب أمنية. "
+            "استخدم POST /api/v1/ask لإجراء استعلاماتك."
+        ),
+    )
 
 
 @router.get("/health")

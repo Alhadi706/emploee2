@@ -130,9 +130,14 @@ class ToolRegistry:
                 "asset_type": {"type": "string", "optional": True},
                 "condition": {"type": "string", "optional": True, "enum": ["excellent", "good", "fair", "poor"]},
                 "location": {"type": "string", "optional": True},
-                "limit": {"type": "integer", "default": 10}
+                "limit": {"type": "integer", "default": 10},
+                "question": {"type": "string", "optional": True},
+                "query_type": {"type": "string", "optional": True}
             },
-            keywords=["أصول", "assets", "معدات", "أصل", "equipment"]
+            keywords=["أصول", "assets", "معدات", "أصل", "equipment",
+                      "مستشفى", "مستشفيات", "hospital", "hospitals",
+                      "أسرّة", "أسرة", "سرير", "beds", "bed",
+                      "مرضى", "مرافق", "منشآت", "طاقم", "staff", "capacity"]
         ))
         
         self.register(Tool(

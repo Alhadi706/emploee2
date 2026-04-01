@@ -1,0 +1,184 @@
+                                             Table "workspace.projects"
+    Column     |            Type             | Collation | Nullable |                    Default                     
+---------------+-----------------------------+-----------+----------+------------------------------------------------ 
+ id | integer | | not null | nextval('workspace.projects_id_seq'::regclass) name | 
+ character varying(255) | | not null | status | character varying(50) | | not null | budget 
+ | numeric(15,2) | | | start_date | date | | | end_date | date | | | description | text | | 
+ | created_at | timestamp without time zone | | | now() organization | text | | | latitude 
+ | numeric(10,8) | | | longitude | numeric(11,8) | | | in dict(row).items(): print(f' {k}: 
+ {repr(v)[:80]}') location_name | character varying(255) | | | Indexes:
+        # check early_warning_events location "projects_pkey" PRIMARY KEY, btree (id)
+        loc_rows = await conn.fetch("""SELECT location FROM workspace.early_warning_events 
+    WHERE location IS NOT NULL LIMIT 3""")Referenced by: TABLE "workspace.assets" 
+    CONSTRAINT "assets_project_id_fkey" FOREIGN KEY (project_id) REFERENCES 
+    workspace.projects(id)
+        print('\n=== EWE location samples ===') for r in loc_rows: print(f' {r[0]}')
+        
+        # check assets health distribution
+        dist = await conn.fetch("""SELECT health_score, status, tenant_id, project_id FROM 
+        workspace.assets LIMIT 5""") print('\n=== asset health samples ===') for r in dist: 
+        print(f' health={r[0]} status={r[1]} tenant={r[2]} proj={r[3]}')
+        
+        # Check overdue maintenance
+        maint_cols = await conn.fetch("""SELECT column_name FROM information_schema.columns 
+        WHERE table_schema='workspace' AND table_name='maintenance_records'""") 
+        print('\n=== maintenance_records columns ===') for c in maint_cols: print(f' 
+        {c[0]}')
+    await pool.close() asyncio.run(main()) PYEOF
+ cd /tmp && python3 -W ignore << 'PYEOF'
+import asyncio, asyncpg
+
+async def main():
+    pool = await asyncpg.create_pool(
+        'postgresql://digital:DigitalPass2026!@127.0.0.1:5433/digital_employees',
+        min_size=1, max_size=2
+    )
+    async with pool.acquire() as conn:
+        cols = await conn.fetch(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema='workspace' AND table_name='assets' ORDER BY ordinal_position"
+        )
+        print('=== workspace.assets columns ===')
+        for c in cols:
+            print(f'  {c[0]:30s} {c[1]}')
+
+        row = await conn.fetchrow("SELECT * FROM workspace.assets LIMIT 1")
+        if row:
+            print('\n=== sample asset ===')
+            for k,v in dict(row).items(): print(f'  {k}: {repr(v)[:80]}')
+
+        maint_cols = await conn.fetch(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema='workspace' AND table_name='maintenance_records'"
+        )
+        print('\n=== maintenance_records columns ===')
+        for c in maint_cols: print(f'  {c[0]}')
+        
+        mrow = await conn.fetchrow("SELECT * FROM workspace.maintenance_records LIMIT 1")
+        if mrow:
+            print('\n=== sample maintenance_record ===')
+            for k,v in dict(mrow).items(): print(f'  {k}: {repr(v)[:80]}')
+
+    await pool.close()
+
+asyncio.run(main())
+PYEOF
+ echo "test" && ls /tmp/ | head -3
+
+ grep -rn "kmz\|KMZ\|upload.*gis\|gis.*upload\|ingest.*file\|file.*ingest\|layer.*upload\|upload.*layer" /home/alhadi/digital_employees/backend/routers/ --include="*.py" -l 2>/dev/null
+ grep -rn "kmz\|KMZ\|upload.*gis\|gis.*upload\|ingest.*file\|file.*ingest\|layer.*upload\|upload.*layer" /home/alhadi/digital_employees/backend/routers/ --include="*.py" -l
+ cd /home/alhadi/digital_employees/backend && grep -rn "kmz" routers/ --include="*.py" -l 2>&1
+ cd /home/alhadi/digital_employees/backend && python3 -c "
+import subprocess
+r = subprocess.run(['grep', '-rn', 'kmz', 'routers/', '--include=*.py', '-l'], capture_output=True, text=True)
+print(r.stdout)
+print(r.stderr[:300] if r.stderr else '')
+" 2>&1
+ cd /home/alhadi/digital_employees/backend && python3 -W ignore -c "
+import asyncio, asyncpg, json
+
+DSN = 'postgresql://digital:DigitalPass2026!@127.0.0.1:5433/digital_employees'
+
+async def audit():
+    conn = await asyncpg.connect(DSN)
+    
+    # Check schemas
+    schemas = await conn.fetch(\"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name\")
+    print('=== SCHEMAS ===')
+    for s in schemas:
+        print(' ', s['schema_name'])
+    
+    # Check gis_core tables
+    print()
+    print('=== gis_core TABLES ===')
+    gis_tables = await conn.fetch(\"SELECT table_name FROM information_schema.tables WHERE table_schema = 'gis_core' ORDER BY table_name\")
+    for t in gis_tables:
+        print(' ', t['table_name'])
+    
+    # Check workspace tables
+    print()
+    print('=== workspace TABLES ===')
+    ws_tables = await conn.fetch(\"SELECT table_name FROM information_schema.tables WHERE table_schema = 'workspace' ORDER BY table_name\")
+    for t in ws_tables:
+        print(' ', t['table_name'])
+    
+    # Check erp_core tables
+    print()
+    print('=== erp_core / erp TABLES ===')
+    erp_tables = await conn.fetch(\"SELECT table_name, table_schema FROM information_schema.tables WHERE table_schema IN ('erp_core', 'erp') ORDER BY table_schema, table_name\")
+    for t in erp_tables:
+        print(f'  {t[\"table_schema\"]}.{t[\"table_name\"]}')
+    
+    await conn.close()
+
+asyncio.run(audit())
+" 2>&1
+ PGPASSWORD=DigitalPass2026! psql -h 127.0.0.1 -p 5433 -U digital -d digital_employees -t -c "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name" 2>&1 | head -30
+ echo "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name" | PGPASSWORD=DigitalPass2026! psql -h 127.0.0.1 -p 5433 -U digital -d digital_employees 2>&1
+ python3 -c "
+import psycopg2
+c = psycopg2.connect(host='127.0.0.1', port=5433, database='digital_employees', user='digital', password='DigitalPass2026!')
+cur = c.cursor()
+cur.execute(\"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name\")
+print('SCHEMAS:', [r[0] for r in cur.fetchall()])
+cur.execute(\"SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY table_schema, table_name\")
+rows = cur.fetchall()
+schema = None
+for r in rows:
+    if r[0] != schema:
+        schema = r[0]
+        print(f'--- {schema} ---')
+    print(f'  {r[1]}')
+c.close()
+" 2>&1 | head -80
+ python3 /tmp/dbaudit.py 2>&1 || python3 - <<'EOF'
+import psycopg2
+c = psycopg2.connect(host='127.0.0.1', port=5433, database='digital_employees', user='digital', password='DigitalPass2026!')
+cur = c.cursor()
+cur.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name")
+print('SCHEMAS:', [r[0] for r in cur.fetchall()])
+cur.execute("SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY table_schema, table_name")
+rows = cur.fetchall()
+s = None
+for r in rows:
+    if r[0] != s:
+        s = r[0]
+        print(f'--- {s} ---')
+    print(f'  {r[1]}')
+c.close()
+EOF
+ cd /home/alhadi/digital_employees/backend && python3 /tmp/dbaudit13c.py 2>&1
+ python3 /tmp/dbaudit13c.py
+ cat /tmp/dbaudit13c_out.txt
+ python3 /tmp/apply_013.py 2>&1
+
+ grep -n "^@router\." /home/alhadi/digital_employees/backend/routers/engineering_workspace_router.py | tail -20
+ grep -n "@router\." /home/alhadi/digital_employees/backend/routers/engineering_workspace_router.py | tail -20
+ wc -l /home/alhadi/digital_employees/backend/routers/engineering_workspace_router.py
+ cd /home/alhadi/digital_employees/backend && python3 -c "
+import ast, sys
+
+files = [
+    'ingestion.py',
+    'routers/ingestion_router.py',
+    'routers/engineering_workspace_router.py',
+    'ai_orchestrator/ingestion_persistence.py',
+]
+
+ok = True
+for f in files:
+    try:
+        src = open(f).read()
+        ast.parse(src)
+        print(f'OK  {f}')
+    except SyntaxError as e:
+        print(f'ERR {f}: {e}')
+        ok = False
+
+sys.exit(0 if ok else 1)
+"
+ cd /home/alhadi/digital_employees/backend && python3 -W ignore -c "import ast; ast.parse(open('ingestion.py').read()); print('ingestion.py OK')" && python3 -W ignore -c "import ast; ast.parse(open('routers/ingestion_router.py').read()); print('ingestion_router.py OK')" && python3 -W ignore -c "import ast; ast.parse(open('routers/engineering_workspace_router.py').read()); print('engineering_workspace_router.py OK')" && python3 -W ignore -c "import ast; ast.parse(open('ai_orchestrator/ingestion_persistence.py').read()); print('ingestion_persistence.py OK')"
+ python3 -c "import ast; ast.parse(open('/home/alhadi/digital_employees/backend/ingestion.py').read()); print('OK ingestion')"
+ python3 -c "import ast; ast.parse(open('/home/alhadi/digital_employees/backend/ingestion.py').read()); print('OK ingestion')" 2>&1 | head -5
+ cd /tmp && python3 /tmp/syntax_check.py 2>&1
+

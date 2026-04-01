@@ -53,6 +53,11 @@ async def init_tables():
             ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
             ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS deleted_by TEXT;
 
+            -- Phase 12.3B: Ensure project_id and site_id columns exist on assets
+            -- (these were missing from the base CREATE TABLE, causing import_geojson to always fail with 500)
+            ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS project_id TEXT;
+            ALTER TABLE workspace.assets ADD COLUMN IF NOT EXISTS site_id INTEGER;
+
             
             CREATE TABLE IF NOT EXISTS workspace.projects (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -265,67 +270,98 @@ async def get_projects():
 
 
 @router.post("/projects/import_geojson")
-async def import_geojson_project(payload: dict):
-    # This endpoint is now repurposed to import into a specific layer instead of creating a project.
-    print("DEBUG: import_geojson_project called with payload keys:", payload.keys())
+async def import_geojson_project(
+    payload: dict,
+    x_user_id: Optional[str] = Header(None),
+):
+    """
+    Phase 13C — Grounded GIS Import.
+    Persists GeoJSON/KMZ-converted features into workspace.assets with:
+    - tenant_id (resolved from workspace.projects — mandatory)
+    - project_id, layer_id, geometry, import_batch UUID
+    - Full audit log in workspace.ingestion_audit
+    Returns structured error on failure; never a generic fallback.
+    """
+    from ai_orchestrator.ingestion_persistence import persist_geojson_to_assets
     await init_tables()
     pool = await get_db_pool()
+
     project_id = payload.get("project_id")
     layer_id = payload.get("layer_id")
-    name = payload.get("name", "Uploaded Data")
+    source_file = str(payload.get("name", "upload"))
     geojson = payload.get("geojson", {})
-    
-    # Sometimes geojson comes as a string or nested object
-    import json
+    site_id_raw = payload.get("site_id")
+    site_id = int(site_id_raw) if site_id_raw and str(site_id_raw).isdigit() else None
+
+    # Normalise geojson
     if isinstance(geojson, str):
         try:
             geojson = json.loads(geojson)
-        except:
+        except Exception:
             geojson = {}
-            
+
     features = geojson.get("features", [])
-    
-    # Handle single feature
     if not features and geojson.get("type") == "Feature":
         features = [geojson]
-        
-    print(f"DEBUG: Extracted {len(features)} features. project_id={project_id}, layer_id={layer_id}")
-    
+
     if not project_id:
-        raise HTTPException(status_code=400, detail="project_id is required")
-        
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "project_id is required",
+                "grounded": False,
+                "features_inserted": 0,
+            }
+        )
+
     if not layer_id:
-        # Fallback to allow project-level storage if no layer created, but we enforce layer_id in phase 4. Return error nicely.
-        raise HTTPException(status_code=400, detail="layer_id is required. Please create and select a layer first.")
-        
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            inserted_ids = []
-            for i, feat in enumerate(features):
-                geom_str = json.dumps(feat.get("geometry", {}))
-                props = feat.get("properties", {}) or {}
-                if not isinstance(props, dict):
-                    props = {}
-                props["layerId"] = str(layer_id)  # Embed layer_id into properties for frontend
-                props_str = json.dumps(props)
-                feat_name = str(props.get("name", f"Feature {i}"))
-                
-                if not geom_str or geom_str == "{}" or geom_str == "null":
-                    continue
-                    
-                try:
-                    row = await conn.fetchrow('''
-                        INSERT INTO workspace.assets (project_id, layer_id, asset_type, asset_name, status, geometry, properties)
-                        VALUES ($1, $2, $3, $4, $5, ST_SetSRID(ST_GeomFromGeoJSON($6), 4326), $7::jsonb)
-                        RETURNING id;
-                    ''', str(project_id), str(layer_id), "imported", feat_name, "active", geom_str, props_str)
-                    inserted_ids.append(str(row["id"]))
-                except Exception as e:
-                    print(f"DEBUG: Error inserting feature {i}: {e}")
-                    raise HTTPException(status_code=500, detail=f"Database insertion error: {str(e)}")
-                
-            print(f"DEBUG: Successfully inserted {len(inserted_ids)} features.")
-            return {"success": True, "message": f"Imported {len(inserted_ids)} features into layer.", "inserted_ids": inserted_ids}
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "layer_id is required — please create and select a layer first",
+                "grounded": False,
+                "features_inserted": 0,
+            }
+        )
+
+    result = await persist_geojson_to_assets(
+        pool,
+        project_id=str(project_id),
+        layer_id=str(layer_id),
+        geojson_features=features,
+        source_file=source_file,
+        source_format="geojson",
+        site_id=site_id,
+        uploaded_by=x_user_id or "web",
+    )
+
+    if not result["success"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": result.get("error", "Persistence failed — 0 features inserted"),
+                "grounded": False,
+                "batch_id": result["batch_id"],
+                "features_parsed": result["features_parsed"],
+                "features_inserted": result["features_inserted"],
+                "failure_reasons": result["failure_reasons"][:5],
+            }
+        )
+
+    return {
+        "success": True,
+        "grounded": True,
+        "message": f"Imported {result['features_inserted']} features into layer.",
+        "batch_id": result["batch_id"],
+        "tenant_id": result["tenant_id"],
+        "inserted_ids": result["inserted_ids"],
+        "deleted_stale": result["deleted_stale"],
+        "features_parsed": result["features_parsed"],
+        "features_inserted": result["features_inserted"],
+        "features_failed": result["features_failed"],
+        "failure_reasons": result["failure_reasons"][:5],
+        "source": result["source"],
+    }
 
 @router.post("/projects")
 async def create_project(project: ProjectBase):
@@ -764,7 +800,7 @@ async def get_assets(
     siteId: Optional[str] = None,
     layerId: Optional[str] = None,
     page: int = 1,
-    limit: int = 100
+    limit: int = 2000
 ):
     await init_tables()
     pool = await get_db_pool()
@@ -778,13 +814,15 @@ async def get_assets(
             conditions.append(f"a.site_id = ${len(params)}")
 
         if layerId and layerId.strip():
+            # Phase 12.4: explicit ::uuid cast — asyncpg sends str as text, UUID column
+            # comparison needs explicit cast to avoid implicit cast failures.
             params.append(layerId.strip())
-            conditions.append(f"a.layer_id = ${len(params)}")
+            conditions.append(f"a.layer_id = ${len(params)}::uuid")
 
         where_clause = " AND ".join(conditions)
-        # Clamp pagination
+        # Clamp pagination — raised from 500 to 5000 to avoid truncating large datasets
         page = max(1, page)
-        limit = min(max(1, limit), 500)
+        limit = min(max(1, limit), 5000)
         offset = (page - 1) * limit
         params.extend([limit, offset])
         rows = await conn.fetch(f"""
@@ -794,6 +832,7 @@ async def get_assets(
             FROM workspace.assets a
             JOIN workspace.layers l ON a.layer_id = l.id
             WHERE {where_clause}
+            ORDER BY a.created_at DESC
             LIMIT ${len(params)-1} OFFSET ${len(params)};
         """, *params)
         return [{
@@ -844,18 +883,25 @@ async def create_asset(
             effective_site_id = await conn.fetchval(
                 "SELECT site_id FROM workspace.layers WHERE id = $1", asset.layer_id
             )
+        # Phase 13C: resolve tenant_id from project — MANDATORY for brain visibility
+        tenant_id = await conn.fetchval(
+            "SELECT tenant_id FROM workspace.projects WHERE id = $1 AND deleted_at IS NULL",
+            project_id
+        )
         row = await conn.fetchrow("""
             INSERT INTO workspace.assets
                 (project_id, layer_id, asset_id, asset_type, asset_name, status,
-                 health_score, installation_date, department_owner, geometry, properties, site_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ST_SetSRID(ST_GeomFromGeoJSON($10), 4326), $11::jsonb, $12)
+                 health_score, installation_date, department_owner, geometry, properties,
+                 site_id, tenant_id, ingested_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ST_SetSRID(ST_GeomFromGeoJSON($10), 4326),
+                    $11::jsonb, $12, $13, $14)
             RETURNING id;
         """, str(project_id), asset.layer_id, asset.asset_id, asset.asset_type, asset.asset_name,
              asset.status, asset.health_score, asset.installation_date, asset.department_owner,
-             geom_str, props_str, effective_site_id)
+             geom_str, props_str, effective_site_id, tenant_id, x_user_id)
         new_asset_id = str(row["id"])
         await log_action(conn, "asset", new_asset_id, "create", x_user_id, {"asset_name": asset.asset_name, "asset_type": asset.asset_type, "layer_id": asset.layer_id})
-        return {"id": new_asset_id, "site_id": effective_site_id}
+        return {"id": new_asset_id, "site_id": effective_site_id, "tenant_id": tenant_id}
 
 @router.put("/assets/{id}")
 async def update_asset(id: str, asset: AssetBase):
@@ -1738,31 +1784,66 @@ async def upload_csv(
     module: str = Form("generic"),           # hr | assets | maintenance | finance | generic
     project_id: Optional[int] = Form(None),
     site_id: Optional[int] = Form(None),
+    layer_id: Optional[str] = Form(None),   # Phase 13C: link rows to workspace layer
     column_map: Optional[str] = Form(None),  # JSON: {"csv_col": "db_field", ...}
     x_user_id: Optional[str] = Header(None),
 ):
     """
-    يقبل ملف CSV أو اسم يُنتهي بـ .csv
-    يُحلّل الأعمدة ويخزّن السجلات في workspace.uploaded_data
-    السجلات الناقصة تُحفظ بوضع "incomplete" ولا تُحجب.
+    Phase 13C — CSV/XLSX upload with grounded persistence.
+    يقبل ملفات CSV (.csv) و Excel (.xlsx/.xls).
+    - يخزّن كل صف في workspace.uploaded_data مع tenant_id (إلزامي)
+    - إذا كانت الأعمدة تحتوي lat/lon وكان layer_id محدداً، يُدرج أصولاً في workspace.assets
+    - السجلات الناقصة تُحفظ بوضع "incomplete" ولا تُحجب
+    - خطأ DB الحقيقي يُعاد هيكلياً — لا رسالة عامة
     """
+    from ai_orchestrator.ingestion_persistence import persist_tabular_to_assets
     filename = file.filename or ""
-    if not filename.lower().endswith((".csv", ".txt")):
-        raise HTTPException(status_code=400, detail="يُقبل ملفات CSV فقط (.csv)")
+    lower_fn = filename.lower()
 
     content = await file.read()
-    try:
-        text = content.decode("utf-8-sig")   # يتعامل مع BOM
-    except UnicodeDecodeError:
-        try:
-            text = content.decode("windows-1256")  # دعم Windows Arabic
-        except Exception:
-            raise HTTPException(status_code=400, detail="تعذّر قراءة الملف — تأكد من ترميز UTF-8")
 
-    # تحليل CSV
-    reader = list(csv.DictReader(io.StringIO(text)))
-    if not reader:
-        raise HTTPException(status_code=400, detail="الملف فارغ أو لا يحتوي على صفوف")
+    # ── Parse file content ────────────────────────────────────────────────────
+    rows_raw: List[Dict[str, Any]] = []
+    if lower_fn.endswith((".csv", ".txt")):
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            try:
+                text = content.decode("windows-1256")
+            except Exception:
+                raise HTTPException(status_code=400, detail={
+                    "error": "تعذّر قراءة الملف — تأكد من ترميز UTF-8 أو Windows-1256",
+                    "grounded": False,
+                })
+        rows_raw = list(csv.DictReader(io.StringIO(text)))
+
+    elif lower_fn.endswith((".xlsx", ".xls")):
+        try:
+            import pandas as pd
+            from io import BytesIO
+            df = pd.read_excel(BytesIO(content))
+            rows_raw = df.where(df.notna(), None).to_dict(orient="records")
+        except ImportError:
+            raise HTTPException(status_code=400, detail={
+                "error": "pandas/openpyxl غير متاح — ارفع الملف بصيغة CSV",
+                "grounded": False,
+            })
+        except Exception as e:
+            raise HTTPException(status_code=400, detail={
+                "error": f"فشل تحليل ملف Excel: {str(e)[:200]}",
+                "grounded": False,
+            })
+    else:
+        raise HTTPException(status_code=400, detail={
+            "error": f"صيغة غير مدعومة: {filename} — استخدم CSV أو XLSX",
+            "grounded": False,
+        })
+
+    if not rows_raw:
+        raise HTTPException(status_code=400, detail={
+            "error": "الملف فارغ أو لا يحتوي على صفوف",
+            "grounded": False,
+        })
 
     col_map: Dict[str, str] = {}
     if column_map:
@@ -1771,78 +1852,87 @@ async def upload_csv(
         except Exception:
             col_map = {}
 
-    # حقول إلزامية حسب الوحدة
-    required_fields: Dict[str, List[str]] = {
-        "hr":          ["name"],
-        "assets":      ["asset_name"],
-        "maintenance": ["title"],
-        "finance":     ["amount"],
-        "generic":     [],
-    }
-    required = required_fields.get(module, [])
+    # Apply column remapping
+    mapped_rows: List[Dict[str, Any]] = []
+    for raw_row in rows_raw:
+        row: Dict[str, Any] = {}
+        for csv_col, val in raw_row.items():
+            db_field = col_map.get(str(csv_col), str(csv_col))
+            row[db_field] = val.strip() if isinstance(val, str) else val
+        mapped_rows.append(row)
 
-    pool = await get_db_pool()
-    async with pool.acquire() as conn:
-        # إنشاء جدول التخزين إن لم يكن موجوداً
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS workspace.uploaded_data (
-                id          BIGSERIAL PRIMARY KEY,
-                module      TEXT NOT NULL,
-                project_id  INTEGER,
-                site_id     INTEGER,
-                row_data    JSONB NOT NULL,
-                status      TEXT NOT NULL DEFAULT 'complete',
-                source_file TEXT,
-                uploaded_by TEXT,
-                created_at  TIMESTAMPTZ DEFAULT NOW()
-            )
-        """)
+    source_format = "xlsx" if lower_fn.endswith((".xlsx", ".xls")) else "csv"
 
-        rows_imported = 0
-        rows_skipped  = 0
+    # ── Phase 13C: use grounded persist engine ────────────────────────────────
+    if project_id:
+        layer_id_str = str(layer_id) if layer_id else None
+        persist_result = await persist_tabular_to_assets(
+            await get_db_pool(),
+            project_id=str(project_id),
+            layer_id=layer_id_str,
+            rows=mapped_rows,
+            source_file=filename,
+            source_format=source_format,
+            site_id=site_id,
+            uploaded_by=x_user_id or "web",
+        )
+
+        if not persist_result["success"] and not persist_result.get("rows_stored_uploaded_data"):
+            raise HTTPException(status_code=422, detail={
+                "error": persist_result.get("error", "Persistence failed — no rows stored"),
+                "grounded": False,
+                "features_parsed": persist_result.get("features_parsed", len(mapped_rows)),
+                "failure_reasons": persist_result.get("failure_reasons", [])[:5],
+            })
+
+        rows_imported = persist_result.get("rows_stored_uploaded_data", 0) or len(mapped_rows)
+        rows_skipped = persist_result.get("features_failed", 0)
         rows_incomplete = 0
-        errors: List[str] = []
+        errors_list = persist_result.get("failure_reasons", [])[:10]
+        preview = [dict(r) for r in mapped_rows[:5]]
+
+    else:
+        # No project_id → legacy path: write to uploaded_data with no tenant linkage
+        # but now correctly report this as a warning
+        pool = await get_db_pool()
+        rows_imported = 0
+        rows_skipped = 0
+        rows_incomplete = 0
+        errors_list: List[str] = [
+            "WARN: project_id missing — rows saved without tenant linkage (not queryable by AI brain)"
+        ]
         preview: List[Dict[str, Any]] = []
 
-        for i, raw_row in enumerate(reader):
-            # تطبيق column_map
-            row: Dict[str, Any] = {}
-            for csv_col, val in raw_row.items():
-                db_field = col_map.get(csv_col, csv_col)
-                row[db_field] = val.strip() if isinstance(val, str) else val
+        required_fields: Dict[str, List[str]] = {
+            "hr":          ["name"],
+            "assets":      ["asset_name"],
+            "maintenance": ["title"],
+            "finance":     ["amount"],
+            "generic":     [],
+        }
+        required = required_fields.get(module, [])
 
-            # تحقق من الحقول الإلزامية
-            missing = [f for f in required if not row.get(f)]
-            status  = "incomplete" if missing else "complete"
-            if missing:
-                rows_incomplete += 1
-
-            # إضافة سياق المشروع/الموقع
-            if project_id:
-                row["_project_id"] = project_id
-            if site_id:
-                row["_site_id"] = site_id
-
-            try:
-                await conn.execute(
-                    """INSERT INTO workspace.uploaded_data
-                       (module, project_id, site_id, row_data, status, source_file, uploaded_by)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7)""",
-                    module,
-                    project_id,
-                    site_id,
-                    json.dumps(row, ensure_ascii=False),
-                    status,
-                    filename,
-                    x_user_id or "web",
-                )
-                rows_imported += 1
-            except Exception as e:
-                rows_skipped += 1
-                errors.append(f"صف {i + 2}: {str(e)[:80]}")
-
-            if len(preview) < 5:
-                preview.append({"_status": status, **row})
+        async with pool.acquire() as conn:
+            for i, row in enumerate(mapped_rows):
+                missing = [f for f in required if not row.get(f)]
+                row_status = "incomplete" if missing else "complete"
+                if missing:
+                    rows_incomplete += 1
+                try:
+                    await conn.execute(
+                        """INSERT INTO workspace.uploaded_data
+                           (module, project_id, site_id, row_data, status, source_file, uploaded_by)
+                           VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)""",
+                        module, project_id, site_id,
+                        json.dumps(row, ensure_ascii=False, default=str),
+                        row_status, filename, x_user_id or "web",
+                    )
+                    rows_imported += 1
+                except Exception as e:
+                    rows_skipped += 1
+                    errors_list.append(f"صف {i + 2}: {str(e)[:80]}")
+                if len(preview) < 5:
+                    preview.append({"_status": row_status, **row})
 
     return UploadResult(
         success=True,
@@ -1853,7 +1943,7 @@ async def upload_csv(
         project_id=project_id,
         site_id=site_id,
         preview=preview,
-        errors=errors[:10],
+        errors=errors_list[:10],
     )
 
 
@@ -2452,4 +2542,87 @@ async def simulate_scenario(req: SimulateRequest):
             "features": affected_features,
         }
 
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# PHASE 13C — POST-INGESTION VALIDATION ENDPOINTS
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@router.get("/validate-upload/{batch_id}")
+async def validate_upload_batch(
+    batch_id: str,
+    tenant_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    x_user_id: Optional[str] = Header(None),
+):
+    """
+    التحقق من استمرارية دفعة تحميل بيانات — Verify that an ingestion batch persisted correctly.
+
+    Returns:
+    - audit_record: the workspace.ingestion_audit row
+    - assets_count: number of workspace.assets rows with this import_batch
+    - geometry_valid_count: count with valid geometry
+    - brain_visible: whether grounded brain can query these assets
+    - grounded: True if all checks pass
+    """
+    pool = get_pool()
+    from ai_orchestrator.ingestion_persistence import validate_ingestion_batch
+    import uuid as _uuid
+    try:
+        batch_uuid = _uuid.UUID(batch_id)
+    except ValueError:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"batch_id غير صالح: {batch_id}", "grounded": False}
+        )
+
+    result = await validate_ingestion_batch(
+        pool=pool,
+        batch_id=batch_uuid,
+        tenant_id=tenant_id,
+        project_id=project_id
+    )
+    status_code = 200 if result.get("grounded") else 422
+    return JSONResponse(status_code=status_code, content=result)
+
+
+@router.get("/brain-visibility")
+async def brain_visibility_check(
+    tenant_id: str,
+    project_id: Optional[str] = None,
+    batch_id: Optional[str] = None,
+    x_user_id: Optional[str] = Header(None),
+):
+    """
+    التحقق من رؤية المخ المعرفي للبيانات — Check whether the grounded brain can see uploaded assets.
+
+    Uses the exact SQL path the grounded brain uses:
+      SELECT * FROM workspace.assets WHERE tenant_id=$1 [AND project_id=$2] [AND import_batch=$3]
+
+    Returns:
+    - visible_count: number of assets the brain can see
+    - sample_ids: first 5 asset UUIDs
+    - grounded: True if visible_count > 0
+    """
+    pool = get_pool()
+    from ai_orchestrator.ingestion_persistence import validate_brain_visibility
+    import uuid as _uuid
+
+    batch_uuid = None
+    if batch_id:
+        try:
+            batch_uuid = _uuid.UUID(batch_id)
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": f"batch_id غير صالح: {batch_id}", "grounded": False}
+            )
+
+    result = await validate_brain_visibility(
+        pool=pool,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        batch_id=batch_uuid
+    )
+    status_code = 200 if result.get("grounded") else 404
+    return JSONResponse(status_code=status_code, content=result)
 

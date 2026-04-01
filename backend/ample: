@@ -1,0 +1,22 @@
+id|uuid|NO
+tenant_id|text|NO
+project_id|text|NO
+question|text|NO
+normalized_context_summary|jsonb|NO
+intent_type|text|NO
+asset_type|text|YES
+execution_plan_summary|jsonb|NO
+tools_used|ARRAY|NO
+grounded_result_summary|jsonb|NO
+grounded|boolean|NO
+result_source|text|NO
+selected_feature_id|text|YES
+site_id|text|YES
+layer_id|text|YES
+active_layer|text|YES
+visible_layers|ARRAY|YES
+response_snapshot|text|YES
+request_id|text|YES
+created_at|timestamp with time zone|NO
+expires_at|timestamp with time zone|NO
+metadata|jsonb|NO

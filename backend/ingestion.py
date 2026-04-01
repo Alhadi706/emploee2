@@ -99,15 +99,16 @@ async def add_source_tracking_columns(pool: asyncpg.Pool):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 async def validate_project_exists(pool: asyncpg.Pool, project_id: int) -> bool:
-    """Verify project exists and is active"""
+    """Verify project exists and is active (checks workspace.projects — canonical grounded table)"""
     async with pool.acquire() as conn:
+        # Primary check: workspace.projects (canonical grounded table)
         result = await conn.fetchval("""
             SELECT EXISTS(
-                SELECT 1 FROM erp_core.projects 
-                WHERE id = $1 AND status = 'active'
+                SELECT 1 FROM workspace.projects 
+                WHERE id::text = $1::text AND deleted_at IS NULL
             )
-        """, project_id)
-        return result
+        """, str(project_id))
+        return bool(result)
 
 
 def validate_geometry(geom_wkt: str) -> Tuple[bool, Optional[str], Optional[Dict]]:
@@ -589,35 +590,35 @@ async def get_ingestion_history(
     source_type: SourceType = None,
     limit: int = 100
 ) -> List[Dict[str, Any]]:
-    """Get ingestion history with filters"""
+    """Get ingestion history from workspace.ingestion_audit (grounded brain table)"""
     async with pool.acquire() as conn:
         query = """
-            SELECT d.id, d.dataset_name, d.filename, d.file_type, d.feature_count,
-                   d.source_type, d.source_reference, d.ingested_by, d.ingestion_timestamp,
-                   d.created_at, d.project_id, p.name as project_name
-            FROM gis_core.datasets d
-            LEFT JOIN erp_core.projects p ON d.project_id = p.id
+            SELECT ia.id, ia.batch_id, ia.tenant_id, ia.project_id,
+                   ia.layer_id, ia.source_file, ia.source_format,
+                   ia.features_parsed, ia.features_inserted, ia.features_failed,
+                   ia.grounded, ia.status, ia.uploaded_by, ia.created_at
+            FROM workspace.ingestion_audit ia
             WHERE 1=1
         """
         params = []
         param_idx = 1
         
         if project_id:
-            query += f" AND d.project_id = ${param_idx}"
-            params.append(project_id)
+            query += f" AND ia.project_id = ${param_idx}"
+            params.append(str(project_id))
             param_idx += 1
         
         if user_id:
-            query += f" AND d.ingested_by = ${param_idx}"
+            query += f" AND ia.uploaded_by = ${param_idx}"
             params.append(user_id)
             param_idx += 1
         
         if source_type:
-            query += f" AND d.source_type = ${param_idx}"
+            query += f" AND ia.source_format = ${param_idx}"
             params.append(source_type.value)
             param_idx += 1
         
-        query += f" ORDER BY d.ingestion_timestamp DESC LIMIT ${param_idx}"
+        query += f" ORDER BY ia.created_at DESC LIMIT ${param_idx}"
         params.append(limit)
         
         rows = await conn.fetch(query, *params)
@@ -625,31 +626,38 @@ async def get_ingestion_history(
 
 
 async def get_ingestion_statistics(pool: asyncpg.Pool) -> Dict[str, Any]:
-    """Get overall ingestion statistics"""
+    """Get overall ingestion statistics from workspace.ingestion_audit (grounded brain table)"""
     async with pool.acquire() as conn:
-        # Total ingestions by source type
+        # Total ingestions by source format
         source_stats = await conn.fetch("""
-            SELECT source_type, COUNT(*) as count, SUM(feature_count) as total_features
-            FROM gis_core.datasets
-            WHERE source_type IS NOT NULL
-            GROUP BY source_type
+            SELECT source_format, COUNT(*) as count,
+                   SUM(features_inserted) as total_features
+            FROM workspace.ingestion_audit
+            WHERE source_format IS NOT NULL
+            GROUP BY source_format
             ORDER BY count DESC
         """)
         
         # Recent ingestions (last 24 hours)
         recent_count = await conn.fetchval("""
-            SELECT COUNT(*) FROM gis_core.datasets
-            WHERE ingestion_timestamp > NOW() - INTERVAL '24 hours'
+            SELECT COUNT(*) FROM workspace.ingestion_audit
+            WHERE created_at > NOW() - INTERVAL '24 hours'
         """)
         
         # Total features ingested
         total_features = await conn.fetchval("""
-            SELECT SUM(feature_count) FROM gis_core.datasets
-            WHERE source_type IS NOT NULL
+            SELECT SUM(features_inserted) FROM workspace.ingestion_audit
+        """)
+        
+        # Brain-grounded count
+        grounded_count = await conn.fetchval("""
+            SELECT COUNT(*) FROM workspace.assets
+            WHERE deleted_at IS NULL AND tenant_id IS NOT NULL
         """)
         
         return {
-            "by_source_type": [dict(row) for row in source_stats],
+            "by_source_format": [dict(row) for row in source_stats],
             "recent_24h": recent_count or 0,
-            "total_features_ingested": total_features or 0
+            "total_features_ingested": total_features or 0,
+            "grounded_assets_count": grounded_count or 0
         }

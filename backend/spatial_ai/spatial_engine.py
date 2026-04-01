@@ -141,18 +141,34 @@ class SpatialEngine:
         """
         logger.info("📍 Handling nearest query")
         
-        # Extract location (mock - would use NLP)
-        location = context.get("location", {"lat": 32.88, "lon": 13.19})  # Tripoli
+        # Extract location — prefer explicit, then derive from map_bounds, then default
+        location = context.get("location")
+        if not location:
+            map_bounds = context.get("map_bounds")
+            if map_bounds:
+                # Compute viewport center as the search origin
+                center_lat = (map_bounds.get("north", 0) + map_bounds.get("south", 0)) / 2
+                center_lon = (map_bounds.get("east", 0) + map_bounds.get("west", 0)) / 2
+                location = {"lat": center_lat, "lon": center_lon}
+                logger.info(f"📍 Derived search origin from map_bounds: {location}")
+            else:
+                location = {"lat": 32.88, "lon": 13.19}  # Tripoli default
         
         # Extract asset type
         asset_type = self._extract_asset_type(query)
-        
-        # Find nearest assets
+
+        # Phase 8: تمرير project_id للعزل — يمنع تسريب بيانات بين المشاريع
+        project_id = context.get("project_id")
+        tenant_id = context.get("tenant_id")
+
+        # Find nearest assets — Phase 8: PostGIS حقيقي (ليس mock)
         results = await self.spatial_queries.find_nearest_assets(
             lat=location["lat"],
             lon=location["lon"],
             asset_type=asset_type,
-            limit=5
+            limit=5,
+            project_id=project_id,
+            tenant_id=tenant_id,
         )
         
         if not results:
@@ -388,15 +404,16 @@ class SpatialEngine:
         lat: float,
         lon: float,
         asset_type: Optional[str] = None,
-        limit: int = 5
+        limit: int = 5,
+        project_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         البحث عن أقرب الأصول (API مباشر)
-        
-        For use by AI Orchestrator tools.
+        Phase 8: يمرر project_id للعزل الحقيقي.
         """
         results = await self.spatial_queries.find_nearest_assets(
-            lat, lon, asset_type, limit
+            lat, lon, asset_type, limit, project_id=project_id, tenant_id=tenant_id
         )
         
         if results:

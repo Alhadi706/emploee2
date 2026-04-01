@@ -234,6 +234,15 @@ class AIOrchestrator:
                     "map_commands": [],
                     "llm_provider": "none"
                 }
+
+        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        # PHASE POLICY-MEM: PROCEDURE INTENT → pass to execution
+        # (policy_memory_check happens inside execute_with_synthesis)
+        # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        if intent.intent_type == IntentType.PROCEDURE:
+            logger.info("📋 [ORCHESTRATOR] Procedure intent → forwarding to execution (policy_memory check)")
+            # Falls through to normal execution flow below;
+            # _check_policy_memory in ExecutionEngine handles the actual lookup.
         
         # Handle static responses
         if intent.intent_type == IntentType.GREETING:

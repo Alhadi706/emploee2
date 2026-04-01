@@ -45,18 +45,53 @@ router = APIRouter(prefix="/api/v1", tags=["AI Assistant"])
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 class AskRequest(BaseModel):
-    """Main AI assistant query request"""
+    """
+    Main AI assistant query request — Phase 2A: Canonical Context Contract
+
+    حقول GIS السياقية موجودة على مستوى أعلى (top-level) بشكل صريح
+    لضمان أن Pydantic لا يتجاهلها.
+    None = غير محدد (لا يُخترع ولا يُقدَّر).
+    """
     question: str = Field(..., description="السؤال أو الأمر")
-    context: Optional[str] = Field(None, description="السياق: 'map', 'assets', 'projects'")
-    asset_id: Optional[str] = Field(None, description="معرف الأصل (للاستعلامات المتعلقة بأصل معين)")
+
+    # ━━━ هوية المشروع ━━━
     project_id: Optional[str] = Field(None, description="معرف المشروع")
     project_name: Optional[str] = Field(None, description="اسم المشروع الحالي")
+    site_id: Optional[str] = Field(None, description="معرف الموقع الفيزيائي")
+
+    # ━━━ سياق GIS / الطبقات ━━━
     layer_id: Optional[str] = Field(None, description="معرف الطبقة النشطة")
     layer_name: Optional[str] = Field(None, description="اسم الطبقة النشطة")
+    active_layer: Optional[str] = Field(None, description="الطبقة النشطة (مرادف layer_name)")
     feature_count: Optional[int] = Field(None, description="عدد العناصر في الطبقة النشطة")
-    visible_layer_names: Optional[List[str]] = Field(None, description="أسماء الطبقات المرئية على الخريطة")
-    module: Optional[str] = Field(None, description="الوحدة/الصفحة الحالية")
-    location: Optional[Dict[str, float]] = Field(None, description="الموقع الحالي على الخريطة")
+    visible_layer_names: Optional[List[str]] = Field(None, description="أسماء الطبقات المرئية (legacy)")
+    visible_layers: Optional[List[str]] = Field(None, description="الطبقات المرئية")
+
+    # ━━━ سياق الخريطة ━━━
+    location: Optional[Dict[str, float]] = Field(None, description="الموقع الحالي على الخريطة {lat,lon}")
+    map_bounds: Optional[Dict[str, Any]] = Field(None, description="حدود الخريطة {north,south,east,west}")
+
+    # ━━━ سياق العنصر المحدد ━━━
+    asset_id: Optional[str] = Field(None, description="معرف الأصل/العنصر المحدد (legacy)")
+    # Phase 8: حقل صريح لـ selected_feature_id الذي يُرسله الفرونتند
+    selected_feature_id: Optional[str] = Field(None, description="معرف العنصر المحدد على الخريطة")
+    selected_feature_type: Optional[str] = Field(None, description="نوع العنصر المحدد")
+
+    # ━━━ سياق التشغيل ━━━
+    editing_state: Optional[str] = Field(None, description="حالة التحرير: idle|drawing|editing|selecting")
+    last_user_actions: Optional[List[str]] = Field(None, description="آخر إجراءات المستخدم (max 5)")
+
+    # ━━━ سياق الصفحة/الوحدة ━━━
+    module: Optional[str] = Field(None, description="الوحدة الحالية: engineering-workspace|dashboard|finance|hr")
+    page: Optional[str] = Field(None, description="الصفحة الحالية داخل الوحدة")
+
+    # ━━━ سياق الجلسة ━━━
+    # conversation_history: نص المحادثة السابقة (string أو None)
+    # لا تُرسَل كـ dict — استخدم الحقول الصريحة أعلاه للسياق الهيكلي
+    conversation_history: Optional[str] = Field(None, description="تاريخ المحادثة السابقة (نص)")
+    # Backward compat: قبول 'context' كمرادف لـ conversation_history
+    context: Optional[str] = Field(None, description="[legacy] مرادف conversation_history")
+
     language: str = Field("ar", description="اللغة: 'ar' أو 'en'")
 
 
@@ -74,96 +109,93 @@ class MapActionRequest(BaseModel):
 
 
 class AssistantResponse(BaseModel):
-    """Unified assistant response"""
-    response: str
-    model_used: str
-    latency_ms: int
+    """Unified assistant response — Phase 13D: structured contract with error field"""
+    response: Optional[str] = None   # Phase 13D: None when error occurred (no hardcoded text)
+    model_used: str = "unknown"
+    latency_ms: int = 0
     map_actions: Optional[List[Dict[str, Any]]] = None
     knowledge_learned: Optional[bool] = None
     spatial_insights: Optional[List[Dict[str, Any]]] = None
-    confidence: float = 1.0
-    
+    confidence: float = 0.0
+    metadata: Optional[Dict[str, Any]] = None
+    decision: Optional[Dict[str, Any]] = None  # Phase 10: grounded rule-derived decision
+    prediction: Optional[Dict[str, Any]] = None  # Phase 11A: grounded trend prediction
+    simulation: Optional[Dict[str, Any]] = None  # Phase 11B: controlled scenario simulation
+    # Phase 13D: structured error — replaces all hardcoded fallback text
+    error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # MAIN ASK ENDPOINT
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @router.post("/ask", response_model=AssistantResponse)
-async def ask_assistant(request: AskRequest):
+async def ask_assistant(request: AskRequest, http_request: Request):
     """
-    Main AI assistant endpoint with NEW Response Synthesis Layer
-    
-    NEW Features (Phase: Response Synthesis):
-    - Automatic Response Synthesis using LLM after tool execution
-    - Context-aware multi-turn conversations
-    - Smart response types (count, list, location)
-    - Map action detection and generation
-    - Follow-up query resolution
-    
+    Main AI assistant endpoint — Phase 1B: routes through brain_gateway_internal()
+
     Flow:
-        User Question → Orchestrator → Tool Execution → LLM Synthesis → Natural Response
+        User Question → normalize_from_ai_assistant_api()
+                      → brain_gateway_internal()
+                      → orchestrator → engines → LLM synthesis → response
     """
     start_time = time.time()
-    conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
-    
-    try:
-        # Get Orchestrator (NEW)
-        from ai_orchestrator import get_orchestrator
-        from db_pool import get_pool as get_db_pool
-        
-        pool = get_db_pool()
-        ai_router = get_ai_router()
-        orchestrator = get_orchestrator(db_pool=pool, llm_router=ai_router)
-        
-        # Build workspace summary for LLM context
-        workspace_parts = []
-        if request.project_name:
-            workspace_parts.append(f"المشروع: {request.project_name}")
-        elif request.project_id:
-            workspace_parts.append(f"معرف المشروع: {request.project_id}")
-        if request.layer_name:
-            workspace_parts.append(f"الطبقة النشطة: {request.layer_name}")
-        if request.feature_count is not None:
-            workspace_parts.append(f"عدد العناصر في الطبقة: {request.feature_count}")
-        if request.visible_layer_names:
-            workspace_parts.append(f"الطبقات المرئية: {', '.join(request.visible_layer_names)}")
-        if request.module:
-            workspace_parts.append(f"الوحدة: {request.module}")
-        workspace_summary = " | ".join(workspace_parts) if workspace_parts else None
 
-        # Build context dict
-        context = {
-            "session_id": conversation_id,
-            "asset_id": request.asset_id,
-            "project_id": request.project_id,
-            "project_name": request.project_name,
-            "layer_id": request.layer_id,
-            "layer_name": request.layer_name,
-            "feature_count": request.feature_count,
-            "visible_layer_names": request.visible_layer_names or [],
-            "module": request.module or "engineering-workspace",
-            "location": request.location,
-            "workspace_context": workspace_summary,
+    try:
+        from brain_gateway_internal import normalize_from_ai_assistant_api, brain_gateway_internal
+
+        # Phase 8.5: tenant_id إجباري لعزل متعدد المؤجرين
+        tenant_id = http_request.headers.get("X-Tenant-ID")
+        if not tenant_id:
+            raise HTTPException(
+                status_code=400,
+                detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID لكل طلب",
+            )
+
+        # تطبيع الطلب إلى الصيغة المعيارية الداخلية
+        request_data = {
+            "question":             request.question,
+            "tenant_id":            tenant_id,
+            "user_id":              "api_user",
+            "role":                 "unknown",
+            # هوية المشروع
+            "project_id":           request.project_id,
+            "project_name":         request.project_name,
+            "site_id":              request.site_id,
+            # سياق GIS
+            "layer_id":             request.layer_id,
+            "layer_name":           request.layer_name,
+            "active_layer":         request.active_layer,
+            "feature_count":        request.feature_count,
+            "visible_layer_names":  request.visible_layer_names,
+            "visible_layers":       request.visible_layers,
+            # سياق الخريطة
+            "location":             request.location,
+            "map_bounds":           request.map_bounds,
+            # سياق العنصر المحدد
+            # Phase 8: selected_feature_id أولاً (قيمة الفرونتند الحديثة)،
+            # asset_id كقيمة احتياطية للتوافق مع التكاملات القديمة
+            "selected_feature_id":  request.selected_feature_id or request.asset_id,
+            "asset_id":             request.asset_id,
+            "selected_feature_type": request.selected_feature_type,
+            # سياق التشغيل
+            "editing_state":        request.editing_state,
+            "last_user_actions":    request.last_user_actions,
+            # سياق الصفحة
+            "module":               request.module,
+            "page":                 request.page,
+            # سياق الجلسة — conversation_history يأخذ الأولوية، ثم context (legacy)
+            "context": request.conversation_history or request.context,
         }
-        
-        # Process through orchestrator (NEW - includes synthesis)
-        logger.info(f"🎭 [ASK_ENDPOINT] Processing through orchestrator with synthesis")
-        result = await orchestrator.process(
-            question=request.question,
-            user_id="api_user",  # Default user_id
-            context=context
-        )
-        
-        # Extract response
+        norm = normalize_from_ai_assistant_api(request_data)
+
+        # استدعاء نقطة الدخول الداخلية الموحدة
+        result = await brain_gateway_internal(norm)
+
         latency_ms = int((time.time() - start_time) * 1000)
-        
-        # Format spatial_insights properly
+
         response_type = result.get("metadata", {}).get("response_type")
-        spatial_insights = None
-        if response_type:
-            spatial_insights = [{"type": response_type}]
-        
-        # Orchestrator returns actions/map_commands, not map_actions directly
+        spatial_insights = [{"type": response_type}] if response_type else None
+
         map_actions = (
             result.get("map_actions")
             or result.get("actions")
@@ -171,19 +203,67 @@ async def ask_assistant(request: AskRequest):
             or None
         )
 
+        # Phase 13D: extract response text — None means no text from brain (not an error string)
+        from ai_orchestrator.response_contract import extract_brain_response, ErrorCode
+        response_text = extract_brain_response(result)
+
+        meta = result.get("metadata", {})
+        brain_meta = {
+            "request_id":          meta.get("request_id"),
+            "source_endpoint":     meta.get("source_endpoint"),
+            "channel":             meta.get("channel"),
+            "gateway":             meta.get("gateway"),
+            "orchestrator":        True,
+            "latency_ms":          latency_ms,
+            "intent":              meta.get("intent"),
+            "grounded":            meta.get("grounded"),
+            "source":              meta.get("source"),
+            "memory_reused":       meta.get("memory_reused", False),
+            "memory_trace_id":     meta.get("memory_trace_id"),
+            "memory_reuse_reason": meta.get("memory_reuse_reason"),
+        }
+
+        if response_text is None:
+            # Phase 13D: structured error — no hardcoded fallback text
+            return AssistantResponse(
+                response=None,
+                model_used=meta.get("llm_provider", "unknown"),
+                latency_ms=latency_ms,
+                confidence=0.0,
+                metadata=brain_meta,
+                error={
+                    "code": ErrorCode.LLM_EMPTY_OUTPUT.value,
+                    "message": "brain_gateway returned no response text",
+                    "details": {"result_keys": list(result.keys())},
+                },
+            )
+
         return AssistantResponse(
-            response=result.get("response", "تم معالجة الطلب بنجاح."),
-            model_used=result.get("metadata", {}).get("llm_provider", "groq"),
+            response=response_text,
+            model_used=meta.get("llm_provider", "groq"),
             latency_ms=latency_ms,
             map_actions=map_actions if map_actions else None,
             knowledge_learned=True,
             spatial_insights=spatial_insights,
-            confidence=result.get("confidence", 0.95)
+            confidence=result.get("confidence", 0.95),
+            metadata=brain_meta,
+            decision=result.get("decision"),       # Phase 10: rule-derived decision
+            prediction=result.get("prediction"),    # Phase 11A: trend prediction
+            simulation=result.get("simulation"),    # Phase 11B: controlled scenario
+            error=None,
         )
-        
+
     except Exception as e:
-        logger.error(f"❌ Ask endpoint error: {e}")
-        raise HTTPException(status_code=500, detail=f"AI processing failed: {str(e)}")
+        logger.error(f"❌ [/api/v1/ask] error: {e}")
+        # Phase 13D: raise structured HTTP error — no hardcoded Arabic text
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "system_error",
+                "message": f"AI processing failed: {str(e)}",
+                "details": None,
+            },
+        )
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
