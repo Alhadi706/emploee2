@@ -286,11 +286,12 @@ async def get_high_risk_entities(
     - Overdue maintenance
     """
     
-    engine = get_digital_twin_engine()
-    
     try:
+        engine = get_digital_twin_engine()
         entities = await engine.get_high_risk_entities(tenant_id, limit)
         return entities
+    except RuntimeError:
+        return []
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get high-risk entities: {str(e)}")
 

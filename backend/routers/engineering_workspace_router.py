@@ -5,11 +5,23 @@ import json
 import csv
 import io
 from uuid import UUID
-from datetime import datetime
+from datetime import datetime, date
 import asyncpg
 import asyncio
 
 router = APIRouter(prefix="/api/v1/workspace", tags=["Engineering Workspace"])
+
+
+def _parse_date(v) -> 'date | None':
+    """Convert a string like '2026-04-01' or a date object to datetime.date for asyncpg."""
+    if not v:
+        return None
+    if isinstance(v, date):
+        return v
+    try:
+        return datetime.strptime(str(v)[:10], "%Y-%m-%d").date()
+    except Exception:
+        return None
 
 _pool = None
 async def get_db_pool():
@@ -364,21 +376,30 @@ async def import_geojson_project(
     }
 
 @router.post("/projects")
-async def create_project(project: ProjectBase):
+async def create_project(
+    project: ProjectBase,
+    x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
+):
     """إنشاء مشروع جديد في workspace.projects (المصدر الوحيد)"""
+    tenant_id = x_tenant_id or "aaaaaaaa-0000-4000-a000-000000000001"
     await init_tables()
     pool = await get_db_pool()
+
+    # asyncpg expects datetime.date objects for DATE columns, not strings
     async with pool.acquire() as conn:
         row = await conn.fetchrow("""
             INSERT INTO workspace.projects
                 (name, code, description, status, budget, organization,
-                 start_date, end_date, latitude, longitude, location_name, primary_admin_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 start_date, end_date, latitude, longitude, location_name,
+                 primary_admin_user_id, tenant_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id;
         """,
             project.name, project.code, project.description, project.status,
-            project.budget, project.organization, project.start_date, project.end_date,
-            project.latitude, project.longitude, project.location_name, project.primary_admin_user_id
+            project.budget, project.organization,
+            _parse_date(project.start_date), _parse_date(project.end_date),
+            project.latitude, project.longitude, project.location_name,
+            project.primary_admin_user_id, tenant_id
         )
         new_id = str(row["id"])
         await log_action(conn, "project", new_id, "create", None, {"name": project.name})
@@ -1157,7 +1178,7 @@ async def get_maintenance_records(
                 SELECT 
                     m.id,
                     m.asset_id,
-                    a.name as asset_name,
+                    NULL::text as asset_name,
                     m.type as maintenance_type,
                     m.status,
                     m.date as maintenance_date,
@@ -1165,7 +1186,6 @@ async def get_maintenance_records(
                     m.description,
                     m.created_at
                 FROM workspace.maintenance_records m
-                LEFT JOIN workspace.assets a ON m.asset_id = a.id
             """
             
             params = []
@@ -1323,7 +1343,7 @@ async def update_project(project_id: str, data: ProjectBase):
         field_map = {
             "name": data.name, "code": data.code, "description": data.description,
             "status": data.status, "budget": data.budget, "organization": data.organization,
-            "start_date": data.start_date, "end_date": data.end_date,
+            "start_date": _parse_date(data.start_date), "end_date": _parse_date(data.end_date),
             "latitude": data.latitude, "longitude": data.longitude,
             "location_name": data.location_name, "primary_admin_user_id": data.primary_admin_user_id,
         }

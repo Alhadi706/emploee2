@@ -24,14 +24,16 @@ from datetime import datetime, timedelta
 import uuid
 import math
 import json
+import os
 
-# Database configuration
+# Database configuration — reads from environment (set in .env / START_BACKEND.sh)
+# Previously hardcoded as 'postgres' (Docker service name); now uses DB_HOST env var.
 DB_CONFIG = {
-    'host': 'postgres',  # Docker service name
-    'database': 'digital_employees',
-    'user': 'digital',
-    'password': 'DigitalPass2026!',
-    'port': 5432
+    'host': os.getenv('DB_HOST', 'localhost'),
+    'database': os.getenv('DB_NAME', 'digital_employees'),
+    'user': os.getenv('DB_USER', 'digital'),
+    'password': os.getenv('DB_PASSWORD', 'DigitalPass2026!'),
+    'port': int(os.getenv('DB_PORT', '5433')),
 }
 
 # NASA Dataset configurations

@@ -129,6 +129,8 @@ class AskResponse(BaseModel):
     map_actions: Optional[List[Dict[str, Any]]] = None  # map commands
     # Phase 13D: structured error — replaces all hardcoded fallback text
     error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
+    # S9.1 / S10: broker context + quantified intelligence (null if not triggered)
+    data: Optional[Dict[str, Any]] = None
 
 
 class FeedbackRequest(BaseModel):
@@ -322,6 +324,8 @@ async def ask_endpoint(request: AskRequest, http_request: Request = None):
             "prediction":  result.get("prediction"),
             "simulation":  result.get("simulation"),
             "map_actions": map_actions,
+            # S9.1 / S10: broker + quantified intelligence data
+            "data":        result.get("data"),
         }
 
     except HTTPException:

@@ -9,7 +9,7 @@ import logging
 import os
 import json
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, date
 from fastapi import APIRouter, HTTPException, Depends, Header, BackgroundTasks
 from pydantic import BaseModel, Field
 import asyncpg
@@ -1015,8 +1015,8 @@ async def admin_health():
 class ProjectCreate(BaseModel):
     name: str
     code: str
-    status: str = "ACTIVE"
-    primary_admin_user_id: str
+    status: str = "active"
+    primary_admin_user_id: Optional[str] = None
     description: Optional[str] = None
     budget: Optional[float] = None
     organization: Optional[str] = None
@@ -1063,22 +1063,40 @@ async def get_projects(request: dict = None):
         await conn.close()
 
 @router.post("/projects")
-async def create_project(project: ProjectCreate, x_user_role: str = Header(default="super_admin")):
+async def create_project(
+    project: ProjectCreate,
+    x_user_role: str = Header(default="super_admin"),
+    x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
+):
     """
     إنشاء مشروع جديد في workspace.projects (المصدر الوحيد)
     """
+    tenant_id = x_tenant_id or "aaaaaaaa-0000-4000-a000-000000000001"
+
+    def _parse_date(v) -> date | None:
+        if not v:
+            return None
+        if isinstance(v, date):
+            return v
+        try:
+            return datetime.strptime(str(v)[:10], "%Y-%m-%d").date()
+        except Exception:
+            return None
+
     conn = await get_db_connection()
     try:
         row = await conn.fetchrow('''
             INSERT INTO workspace.projects
                 (name, code, status, primary_admin_user_id, description, budget,
-                 organization, start_date, end_date, latitude, longitude, location_name)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 organization, start_date, end_date, latitude, longitude, location_name,
+                 tenant_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING *
         ''', project.name, project.code, project.status, project.primary_admin_user_id,
             project.description, project.budget, project.organization,
-            project.start_date, project.end_date,
-            project.latitude, project.longitude, project.location_name)
+            _parse_date(project.start_date), _parse_date(project.end_date),
+            project.latitude, project.longitude, project.location_name,
+            tenant_id)
         return {"success": True, "project": dict(row)}
     except asyncpg.exceptions.UniqueViolationError:
         raise HTTPException(status_code=400, detail="Project code already exists")

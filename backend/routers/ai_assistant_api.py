@@ -94,6 +94,14 @@ class AskRequest(BaseModel):
 
     language: str = Field("ar", description="اللغة: 'ar' أو 'en'")
 
+    # ━━━ Phase 15: وضع التقرير ━━━
+    # short (default): إجابة مختصرة عادية
+    # detailed: تقرير تحليلي هيكلي كامل
+    report_mode: str = Field(
+        "short",
+        description="وضع التقرير: 'short' (افتراضي) | 'detailed' (تقرير تحليلي كامل)",
+    )
+
 
 class SpatialQueryRequest(BaseModel):
     """Spatial reasoning query"""
@@ -121,6 +129,7 @@ class AssistantResponse(BaseModel):
     decision: Optional[Dict[str, Any]] = None  # Phase 10: grounded rule-derived decision
     prediction: Optional[Dict[str, Any]] = None  # Phase 11A: grounded trend prediction
     simulation: Optional[Dict[str, Any]] = None  # Phase 11B: controlled scenario simulation
+    report: Optional[Dict[str, Any]] = None      # Phase 15: structured analytical report
     # Phase 13D: structured error — replaces all hardcoded fallback text
     error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
 
@@ -185,6 +194,8 @@ async def ask_assistant(request: AskRequest, http_request: Request):
             "page":                 request.page,
             # سياق الجلسة — conversation_history يأخذ الأولوية، ثم context (legacy)
             "context": request.conversation_history or request.context,
+            # Phase 15: وضع التقرير
+            "report_mode": request.report_mode,
         }
         norm = normalize_from_ai_assistant_api(request_data)
 
@@ -250,6 +261,7 @@ async def ask_assistant(request: AskRequest, http_request: Request):
             decision=result.get("decision"),       # Phase 10: rule-derived decision
             prediction=result.get("prediction"),    # Phase 11A: trend prediction
             simulation=result.get("simulation"),    # Phase 11B: controlled scenario
+            report=result.get("report"),            # Phase 15: structured analytical report
             error=None,
         )
 

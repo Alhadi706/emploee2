@@ -586,7 +586,7 @@ async def list_risks(
     try:
         advisor = get_strategic_advisor()
         if not advisor or not advisor.db_pool:
-            raise HTTPException(status_code=503, detail="Strategic Advisor not available")
+            return {"risks": [], "total": 0, "message": "Strategic analysis service initializing"}
         
         query = """
             SELECT 

@@ -118,6 +118,15 @@ class ExecutionEngine:
             except Exception as e:
                 logger.warning(f"⚠️ Spatial Engine not available: {e}")
             
+            # ── Phase SAT-1: Satellite Corridor Engine ────────────────────────
+            try:
+                from .satellite_corridor_engine import get_satellite_corridor_engine
+                self._satellite_corridor = get_satellite_corridor_engine(db_pool)
+                logger.info("🛰️ Satellite Corridor Engine connected (Phase SAT-1)")
+            except Exception as e:
+                self._satellite_corridor = None
+                logger.warning(f"⚠️ Satellite Corridor Engine not available: {e}")
+
             # ── Phase 13A/13B: grounded Digital Twin + Early Warning ─────────
             try:
                 from .digital_twin_readiness import (
@@ -826,7 +835,11 @@ class ExecutionEngine:
         # Early Warning / Risk / Anomaly Engine
         elif tool_name in ["early_warning", "risk_assessment", "anomaly_detection"]:
             return await self._call_early_warning(tool_name, parameters, context)
-        
+
+        # SAT-1: Satellite Corridor Intelligence
+        elif tool_name in ["satellite_corridor", "corridor_change_detection"]:
+            return await self._call_satellite_corridor(tool_name, parameters, context)
+
         # LLM decides which engines to call (UNKNOWN intent route)
         elif tool_name == "llm_decide":
             return await self._llm_decide_engines(parameters, context)
@@ -1502,7 +1515,70 @@ class ExecutionEngine:
             "map_actions": [], "errors": ["Early warning engine not initialized"],
             "engine": "early_warning",
         }
-    
+
+    async def _call_satellite_corridor(
+        self,
+        tool_name: str,
+        parameters: Dict[str, Any],
+        context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Phase SAT-1 — Satellite Corridor Intelligence.
+        Routes to SatelliteCorridorEngine.analyze_corridor().
+        Accepts coords list, bbox, buffer_m, and years from parameters.
+        """
+        if not self._satellite_corridor:
+            return {
+                "success": False,
+                "grounded": True,
+                "source":   "satellite_corridor_engine",
+                "data":     {"message": "محرك تحليل الممر الفضائي غير متاح."},
+                "map_actions": [],
+                "errors":   ["SatelliteCorridorEngine not initialized"],
+            }
+
+        coords     = parameters.get("coords") or parameters.get("corridor_coords")
+        bbox_raw   = parameters.get("bbox") or context.get("bbox")
+        buffer_m   = float(parameters.get("buffer_m", 50.0))
+        years      = parameters.get("years") or None
+        tenant_id  = context.get("tenant_id")  or parameters.get("tenant_id")
+        project_id = context.get("project_id") or parameters.get("project_id")
+
+        # Normalise coords (accept list of [lon,lat] or 2-tuples)
+        if coords and isinstance(coords[0], (list, tuple)):
+            coords = [tuple(c) for c in coords]
+
+        # Normalise bbox (accept list → tuple)
+        bbox = None
+        if bbox_raw:
+            try:
+                bbox = tuple(float(v) for v in bbox_raw[:4])
+            except Exception:
+                bbox = None
+
+        try:
+            result = await self._satellite_corridor.analyze_corridor(
+                coords=coords,
+                bbox=bbox,
+                buffer_m=buffer_m,
+                years=years,
+                tenant_id=tenant_id,
+                project_id=project_id,
+            )
+            result["engine"] = "satellite_corridor"
+            return result
+        except Exception as e:
+            logger.error(f"❌ SAT-1 analyze_corridor failed: {e}")
+            return {
+                "success": False,
+                "grounded": True,
+                "source":   "satellite_corridor_engine",
+                "data":     {"message": f"فشل تحليل الممر الفضائي: {e}"},
+                "map_actions": [],
+                "errors":   [str(e)],
+                "engine":   "satellite_corridor",
+            }
+
     async def _llm_decide_engines(self, parameters: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
         """
         PHASE 1A: Handler for UNKNOWN intents.

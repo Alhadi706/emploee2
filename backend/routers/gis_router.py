@@ -25,6 +25,7 @@ import io
 import os
 import json
 import logging
+import uuid
 from datetime import datetime
 from pyproj import Transformer
 from shapely.geometry import Point, shape, Polygon
@@ -1665,4 +1666,85 @@ async def get_gis_assets(user_id: str = Query("1")):
         "total_projects": 0,
         "total_layers": 0,
         "message": "GIS assets API ready"
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MAP DRAWING → PENDING REVIEW
+# ─────────────────────────────────────────────────────────────────────────────
+
+class DrawAddRequest(BaseModel):
+    asset_name: str
+    asset_type: str = "ManualPoint"
+    lat: float
+    lng: float
+    properties: Dict[str, Any] = {}
+    tenant_id: str
+    project_id: Optional[str] = None
+    site_id: Optional[str] = None
+    user_id: Optional[str] = "system"
+
+
+def _gis_pool():
+    try:
+        from main import app
+        return app.state.db_pool
+    except Exception:
+        try:
+            from db_pool import get_pool
+            return get_pool()
+        except Exception as exc:
+            raise RuntimeError(f"Cannot get DB pool: {exc}")
+
+
+@router.post("/draw/add", tags=["GIS Drawing"])
+async def add_asset_from_map_drawing(body: DrawAddRequest):
+    """
+    إضافة نقطة من رسم الخريطة → تُسجَّل بحالة pending_review
+    وتُرسَل إشعارًا لفريق GIS للمراجعة.
+    """
+    asset_label = f"DRW-{uuid.uuid4().hex[:8].upper()}"
+    try:
+        pool = _gis_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO workspace.assets (
+                    id, asset_id, asset_name, asset_type,
+                    status, review_status, review_level,
+                    source_type, tenant_id, project_id, site_id,
+                    geometry, properties
+                ) VALUES (
+                    gen_random_uuid(), $1, $2, $3,
+                    'pending_review', 'pending_review', 'gis',
+                    'map_drawing', $4, $5, $6,
+                    ST_SetSRID(ST_MakePoint($7, $8), 4326),
+                    $9::jsonb
+                )
+                """,
+                asset_label,
+                body.asset_name,
+                body.asset_type,
+                body.tenant_id,
+                body.project_id,
+                body.site_id,
+                body.lng,
+                body.lat,
+                json.dumps(body.properties),
+            )
+    except Exception as exc:
+        logger.error(f"/draw/add DB error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    # إشعار لفريق GIS
+    try:
+        from notifications.notify import notify_department
+        await notify_department("gis", asset_label, "new_pending_review", body.tenant_id)
+    except Exception as exc:
+        logger.warning(f"/draw/add notify failed: {exc}")
+
+    return {
+        "status": "pending_review",
+        "asset_id": asset_label,
+        "message": "تمت الإضافة بنجاح. في انتظار مراجعة فريق GIS.",
     }

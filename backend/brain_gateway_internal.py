@@ -176,6 +176,16 @@ class NormalizedBrainRequest:
             # workspace_context — نص مركّب يصل مباشرة إلى LLM prompt (Phase 2B)
             # response_synthesizer يقرأ هذا المفتاح ويضيفه للـ prompt
             "workspace_context":   _build_workspace_context_string(raw),
+            # Phase 15: وضع التقرير — short أو detailed
+            "report_mode":         raw.get("report_mode", "short"),
+            # S9.1: spatial broker keys — passed through if present in raw context
+            "drawn_polygon":       raw.get("drawn_polygon") or raw.get("polygon") or raw.get("aoi_polygon"),
+            "polygon":             raw.get("polygon") or raw.get("drawn_polygon"),
+            "aoi_polygon":         raw.get("aoi_polygon"),
+            "date_from":           raw.get("date_from"),
+            "date_to":             raw.get("date_to"),
+            "scene_uid":           raw.get("scene_uid"),
+            "department_hint":     raw.get("department_hint"),
         }
 
     def summary(self) -> str:
@@ -224,6 +234,8 @@ def normalize_from_ai_assistant_api(request_data: Dict[str, Any]) -> NormalizedB
         "feature_count":         request_data.get("feature_count"),
         "last_user_actions":     request_data.get("last_user_actions") or [],
         "conversation_history":  request_data.get("context"),
+        # Phase 15: وضع التقرير
+        "report_mode":           request_data.get("report_mode", "short"),
     }
 
     return NormalizedBrainRequest(
@@ -274,6 +286,16 @@ def normalize_from_ai_router(request_data: Dict[str, Any]) -> NormalizedBrainReq
         # conversation_history: نص string إن وُجد، أو dict كاحتياطي
         "conversation_history": request_data.get("context")
             if isinstance(request_data.get("context"), str) else None,
+        # Phase 15: وضع التقرير
+        "report_mode":         request_data.get("report_mode", "short"),
+        # S9.1 / S10: spatial broker signals — preserved from ctx_dict
+        "drawn_polygon":       _get("drawn_polygon") or _get("polygon") or _get("aoi_polygon")
+                               or (ctx_dict.get("geometry", {}) or {}).get("coordinates", [None])[0]
+                               if ctx_dict.get("geometry") else _get("drawn_polygon"),
+        "scene_uid":           _get("scene_uid"),
+        "date_from":           _get("date_from"),
+        "date_to":             _get("date_to"),
+        "geometry":            _get("geometry"),
     }
 
     return NormalizedBrainRequest(
@@ -314,6 +336,8 @@ def normalize_from_hybrid_ai_router(request_data: Dict[str, Any]) -> NormalizedB
         "feature_count":       None,
         "last_user_actions":   [],
         "conversation_history": None,
+        # Phase 15: وضع التقرير
+        "report_mode":         request_data.get("report_mode", "short"),
         # نقل أي context إضافي موجود في الطلب
         **(request_data.get("context") or {}),
     }
@@ -482,10 +506,127 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
                 result["prediction"] = prediction
             if simulation is not None:
                 result["simulation"] = simulation  # Phase 11B
+
+            # ━━━ Phase 15: report (reuse path) ━━━
+            try:
+                from ai_orchestrator.report_composer import get_report_composer
+                _report_mode = (norm.context or {}).get("report_mode", "short")
+                _rc = get_report_composer()
+                _report = _rc.compose(
+                    exec_result=result,
+                    decision=decision,
+                    prediction=prediction,
+                    simulation=simulation,
+                    context=norm.context or {},
+                    question=norm.question,
+                    report_mode=str(_report_mode),
+                )
+                if _report is not None:
+                    result["report"] = _report
+            except Exception as _re:
+                logger.warning(f"⚠️ [BRAIN_GATEWAY] report (reuse path) failed: {_re}")
+
             logger.info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
             return result
 
         logger.info(f"🔀 [BRAIN_GATEWAY] → calling orchestrator (reuse_reason={reuse_reason})")
+
+        # ━━━ S9.1: Spatiotemporal Context Broker Enrichment ━━━
+        # Runs BEFORE orchestrator so that broker context flows into tool_data.
+        # Non-fatal — any failure is logged and skipped silently.
+        try:
+            from ai_orchestrator.broker_trigger import get_broker_trigger_detector
+            from ai_orchestrator.broker_request_builder import get_broker_request_builder
+            from ai_orchestrator.broker_integration import call_broker
+            from ai_orchestrator.broker_merge import inject_broker_into_tool_data  # used at merge time
+
+            _trigger = get_broker_trigger_detector().detect(norm.question, norm.context)
+            if _trigger.triggered:
+                logger.info(
+                    f"🛰️ [BRAIN_GATEWAY] broker trigger ACTIVE — "
+                    f"category={_trigger.category.value} domain={_trigger.domain} "
+                    f"reason={_trigger.reason}"
+                )
+                _broker_body = get_broker_request_builder().build(_trigger, norm.context)
+                if _broker_body:
+                    _broker_result = await call_broker(
+                        body=_broker_body,
+                        tenant_id=norm.tenant_id or "INFRA_OPS",
+                    )
+                    if _broker_result.success and _broker_result.has_content:
+                        from ai_orchestrator.broker_merge import build_broker_context_block
+                        _broker_block = build_broker_context_block(_broker_result, _trigger)
+                        if _broker_block:
+                            # Stash broker context in norm.context so orchestrator passes it along
+                            norm.context["broker_context"]      = _broker_block
+                            norm.context["broker_data_is_real"] = _broker_result.data_is_real
+                            norm.context["broker_triggered"]    = True
+                            logger.info(
+                                f"✅ [BRAIN_GATEWAY] broker context injected — "
+                                f"scene={_broker_result.scene_uid} "
+                                f"match={_broker_result.temporal_match} "
+                                f"confidence={_broker_result.confidence} "
+                                f"groups={list(_broker_result.context_groups.keys())}"
+                            )
+                    else:
+                        logger.warning(
+                            f"⚠️ [BRAIN_GATEWAY] broker returned no useful content — "
+                            f"success={_broker_result.success} error={_broker_result.error}"
+                        )
+            else:
+                logger.debug(f"🛰️ [BRAIN_GATEWAY] broker not triggered for this question")
+        except Exception as _broker_exc:
+            logger.warning(f"⚠️ [BRAIN_GATEWAY] broker enrichment failed (non-fatal): {_broker_exc}")
+        # ━━━ END S9.1 ━━━
+
+        # ━━━ S10: Quantified Intelligence + Department Handoff ━━━
+        # Runs only when broker was triggered and returned content.
+        # Adds qi/deficit/handoff to norm.context for synthesizer consumption.
+        try:
+            if (
+                norm.context.get("broker_triggered")
+                and norm.context.get("broker_context")
+                and "_broker_result" in dir()  # noqa: F821 — set in S9.1 block above
+            ):
+                _bc = norm.context["broker_context"]
+                _area_km2 = (_bc.get("geometry_summary") or {}).get("area_km2", 0.0) or 0.0
+                _is_sim   = not (_bc.get("data_is_real") or False)
+                _tmatch   = _bc.get("temporal_match") or "none"
+                _ind_s10  = getattr(_broker_result, "raw_indicators", {}) or {}
+
+                if _ind_s10:
+                    from ai_orchestrator.quantified_intelligence import build_quantified_intelligence
+                    from ai_orchestrator.deficit_estimator import build_deficit_estimate
+                    from ai_orchestrator.department_composer import (
+                        detect_department_context, compose_department_response,
+                    )
+
+                    _qi = build_quantified_intelligence(_ind_s10, _area_km2, _broker_result.scene_uid)
+                    _de = build_deficit_estimate(_ind_s10, _area_km2, _is_sim, _tmatch)
+                    norm.context["quantified_intelligence"] = _qi.to_dict()
+                    norm.context["deficit_estimate"]        = _de.to_dict()
+
+                    _dept_type = detect_department_context(norm.question, norm.context)
+                    if _dept_type:
+                        _handoff = compose_department_response(
+                            broker_ctx=_bc,
+                            qi=_qi,
+                            deficit=_de,
+                            dept_type=_dept_type,
+                            trigger_reason=getattr(_trigger, "reason", ""),
+                            domain=getattr(_trigger, "domain", "عام"),
+                        )
+                        norm.context["department_handoff"] = _handoff
+                        logger.info(
+                            f"🏛️ [S10] department handoff assembled: type={_dept_type}"
+                        )
+                    logger.info(
+                        f"📊 [S10] quantified intelligence built — "
+                        f"area={_area_km2:.3f}km² sim={_is_sim} dept={_dept_type}"
+                    )
+        except Exception as _s10_exc:
+            logger.warning(f"⚠️ [S10] quantified intelligence failed (non-fatal): {_s10_exc}")
+        # ━━━ END S10 ━━━
 
         orchestrator = get_orchestrator(db_pool=pool, llm_router=ai_router)
 
@@ -495,6 +636,25 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
             user_id=norm.user_id,
             context=norm.context,
         )
+
+        # ━━━ S9.1: propagate broker_context into result.data so synthesizer sees it ━━━
+        if norm.context.get("broker_context"):
+            _r_data = result.get("data") or {}
+            if not _r_data.get("broker_context"):
+                _r_data["broker_context"] = norm.context["broker_context"]
+                result["data"] = _r_data
+                logger.info("🛰️ [BRAIN_GATEWAY] broker_context propagated into result.data")
+        # ━━━ END S9.1 propagation ━━━
+
+        # ━━━ S10: propagate quantified / deficit / handoff into result.data ━━━
+        if norm.context.get("quantified_intelligence") or norm.context.get("department_handoff"):
+            _r_data = result.get("data") or {}
+            for _s10_key in ("quantified_intelligence", "deficit_estimate", "department_handoff"):
+                if norm.context.get(_s10_key) and not _r_data.get(_s10_key):
+                    _r_data[_s10_key] = norm.context[_s10_key]
+            result["data"] = _r_data
+            logger.info("📊 [S10] quantified / handoff data propagated into result.data")
+        # ━━━ END S10 propagation ━━━
 
         # ━━━ تخزين trace تشغيلي tenant-safe بعد نجاح grounded ━━━
         trace_id = None
@@ -610,6 +770,34 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
         # Phase 11B: attach controlled simulation to result
         if simulation is not None:
             result["simulation"] = simulation
+
+        # ━━━ Phase 15: compose structured analytical report ━━━
+        report = None
+        try:
+            from ai_orchestrator.report_composer import get_report_composer
+            report_mode = (norm.context or {}).get("report_mode", "short")
+            report_composer = get_report_composer()
+            report = report_composer.compose(
+                exec_result=result,
+                decision=decision,
+                prediction=prediction,
+                simulation=simulation,
+                context=norm.context or {},
+                question=norm.question,
+                report_mode=str(report_mode),
+            )
+            if report is not None:
+                logger.info(
+                    f"📋 [BRAIN_GATEWAY] report composed: "
+                    f"mode={report.get('mode')} "
+                    f"grounded={report.get('grounded')} "
+                    f"sections={list(report.get('sections', {}).keys())}"
+                )
+        except Exception as report_exc:
+            logger.warning(f"⚠️ [BRAIN_GATEWAY] report composition failed (non-blocking): {report_exc}")
+
+        if report is not None:
+            result["report"] = report
 
         return result
 

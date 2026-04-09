@@ -112,6 +112,11 @@ app.include_router(workspace_router)
 from routers.intelligence_router import router as intelligence_router
 app.include_router(intelligence_router)
 
+# Mount Corrosion Management Router (إدارة التآكل)
+from routers.corrosion_router import router as corrosion_router
+app.include_router(corrosion_router)
+print("✅ Corrosion Management router loaded (إدارة التآكل — upload + predict + learning)")
+
 # Mount AI Assistant API (Unified AI interface with Groq/DeepSeek)
 from routers.ai_assistant_api import router as ai_assistant_router
 app.include_router(ai_assistant_router)
@@ -159,6 +164,115 @@ print("✅ Admin Control Center router loaded")
 from routers.gis_professional_router import router as gis_professional_router
 app.include_router(gis_professional_router)
 print("✅ GIS Professional API loaded (Layers & Features)")
+
+# Mount Context-Aware Import Router (HR + Assets with project/site binding)
+from routers.import_router import router as import_router
+app.include_router(import_router)
+print("✅ Context-Aware Import router loaded")
+
+# Mount Review Workflow Router (Multi-department approval — Phase v3.0)
+try:
+    from routers.review_router import router as review_router
+    app.include_router(review_router)
+    print("✅ Review Workflow router loaded")
+except Exception as _e:
+    print(f"⚠️ Review router skipped: {_e}")
+
+# Mount Procurement Router (PHASE PROCUREMENT-01)
+try:
+    from routers.procurement_router import router as procurement_router
+    app.include_router(procurement_router)
+    print("✅ Procurement router loaded (suppliers / requests / orders)")
+except Exception as e:
+    print(f"⚠️ Procurement router not loaded: {e}")
+
+# Mount Inventory Router (PHASE INVENTORY-01)
+try:
+    from routers.inventory_router import router as inventory_router
+    app.include_router(inventory_router)
+    print("✅ Inventory router loaded (warehouses / items / receipts / issues)")
+except Exception as e:
+    print(f"⚠️ Inventory router not loaded: {e}")
+
+# Mount Accounting Router (PHASE ACCOUNTING-CORE-01)
+try:
+    from routers.accounting_router import router as accounting_router
+    app.include_router(accounting_router)
+    print("✅ Accounting router loaded (COA / cost-centers / journal-entries)")
+except Exception as e:
+    print(f"⚠️ Accounting router not loaded: {e}")
+
+# Mount Approval Workflow Router (PHASE WORKFLOW-APPROVAL-01)
+try:
+    from routers.approval_router import router as approval_router
+    app.include_router(approval_router)
+    print("✅ Approval Workflow router loaded (multi-level government approvals)")
+except Exception as e:
+    print(f"⚠️ Approval Workflow router not loaded: {e}")
+
+# Mount Contracts Router (PHASE CONTRACTS-01)
+try:
+    from routers.contracts_router import router as contracts_router
+    app.include_router(contracts_router)
+    print("✅ Contracts router loaded (contractors / contracts / project linkage)")
+except Exception as e:
+    print(f"⚠️ Contracts router not loaded: {e}")
+
+# Mount Project Control Router (PHASE PROJECT-CONTROL-01)
+try:
+    from routers.project_control_router import router as project_control_router
+    app.include_router(project_control_router)
+    print("✅ Project Control router loaded (progress / milestones / contractor performance)")
+except Exception as e:
+    print(f"⚠️ Project Control router not loaded: {e}")
+
+# Mount Revenue Router (PHASE REVENUE-01)
+try:
+    from routers.revenue_router import router as revenue_router
+    app.include_router(revenue_router)
+    print("✅ Revenue router loaded (customers / invoices / collections)")
+except Exception as e:
+    print(f"⚠️ Revenue router not loaded: {e}")
+
+# Mount Fleet Router (PHASE VEHICLES-01)
+try:
+    from routers.fleet_router import router as fleet_router
+    app.include_router(fleet_router)
+    print("✅ Fleet router loaded (vehicles / equipment / fuel records)")
+except Exception as e:
+    print(f"⚠️ Fleet router not loaded: {e}")
+
+# Mount Reports Router (PHASE GOVERNMENT-REPORTS-01)
+try:
+    from routers.reports_router import router as reports_router
+    app.include_router(reports_router)
+    print("✅ Reports router loaded (executive / financial / procurement / operations)")
+except Exception as e:
+    print(f"⚠️ Reports router not loaded: {e}")
+
+# Mount HR Structure Router (PHASE HR-GOVERNMENT-STRUCTURE-01)
+try:
+    from routers.hr_structure_router import router as hr_structure_router
+    app.include_router(hr_structure_router)
+    print("✅ HR Structure router loaded (grades / titles / positions / assignments / promotions)")
+except Exception as e:
+    print(f"⚠️ HR Structure router not loaded: {e}")
+
+# Mount Integration Router (PHASE FINAL-INTEGRATION-01)
+try:
+    from routers.integration_router import router as integration_router
+    app.include_router(integration_router)
+    print("✅ Integration router loaded (notifications / sync / summary / pending-actions)")
+except Exception as e:
+    print(f"⚠️ Integration router not loaded: {e}")
+
+# Mount Context Broker Router (PHASE S9 — Spatiotemporal Context Broker)
+try:
+    from routers.context_broker_router import router as context_broker_router
+    app.include_router(context_broker_router)
+    print("✅ Context Broker S9 router loaded (/api/v1/context-broker)")
+except Exception as e:
+    print(f"⚠️ Context Broker router not loaded: {e}")
 
 # Set system state for health check endpoints
 try:
@@ -287,6 +401,17 @@ async def startup_event():
     
     print("📢 Queueing system notification...")
     asyncio.create_task(send_system_notification())
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # PLATFORM SCHEDULER — cross-module scan every 15 min
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    try:
+        from platform_scheduler import start_scheduler, run_initial_scan
+        start_scheduler(interval_minutes=15)
+        asyncio.create_task(run_initial_scan())
+        print("  ✅ Cross-module notification scheduler active")
+    except Exception as sched_err:
+        print(f"  ⚠️ Scheduler startup failed: {sched_err}")
     
     # Optional: Report Worker (Background)
     try:
@@ -312,6 +437,13 @@ async def shutdown_event():
     print("\n" + "="*60)
     print("🔌 Digital Employees System - Shutting Down")
     print("="*60)
+
+    # Stop platform scheduler
+    try:
+        from platform_scheduler import stop_scheduler
+        stop_scheduler()
+    except Exception:
+        pass
     
     # Stop monitoring system
     if MONITORING_AVAILABLE:

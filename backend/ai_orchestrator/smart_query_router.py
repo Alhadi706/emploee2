@@ -37,6 +37,67 @@ class SmartQueryRouter:
             return None
         tenant_id = str(tenant_id).strip()
         return tenant_id or None
+
+    async def _discover_imported_properties(
+        self, tenant_id: str, project_id: Optional[str] = None
+    ) -> List[str]:
+        """
+        يكتشف جميع مفاتيح properties المتاحة في workspace.assets (ImportedPoint).
+        يُستخدم عندما الأعمدة المشفّرة لا تعطي نتائج (ملف بأعمدة مختلفة أو عربية).
+        """
+        try:
+            async with self.db_pool.acquire() as conn:
+                if project_id:
+                    rows = await conn.fetch("""
+                        SELECT DISTINCT jsonb_object_keys(properties) as key
+                        FROM workspace.assets
+                        WHERE asset_type = 'ImportedPoint'
+                          AND deleted_at IS NULL
+                          AND project_id = $1
+                          AND tenant_id = $2
+                          AND jsonb_typeof(properties) = 'object'
+                    """, project_id, tenant_id)
+                else:
+                    rows = await conn.fetch("""
+                        SELECT DISTINCT jsonb_object_keys(properties) as key
+                        FROM workspace.assets
+                        WHERE asset_type = 'ImportedPoint'
+                          AND deleted_at IS NULL
+                          AND tenant_id = $1
+                          AND jsonb_typeof(properties) = 'object'
+                    """, tenant_id)
+                skip = {'layerId', 'source', '_original_lat', '_original_lon', 'asset_type', 'type'}
+                return [r['key'] for r in rows if r['key'] not in skip]
+        except Exception as e:
+            logger.warning(f"⚠️ _discover_imported_properties failed: {e}")
+            return []
+
+    # Arabic → possible English column name variants (for dynamic fallback)
+    _ARABIC_COLUMN_HINTS: Dict[str, List[str]] = {
+        "أسرة": ["Capacity_Beds", "beds", "capacity_beds", "Beds", "عدد_الأسرة"],
+        "أسرّة": ["Capacity_Beds", "beds", "capacity_beds"],
+        "سرير": ["Capacity_Beds", "beds"],
+        "طاقة": ["Capacity_Beds", "Capacity", "capacity"],
+        "موظف": ["Staff_Total", "staff_total", "Staff", "employees", "عدد_الموظفين"],
+        "طاقم": ["Staff_Total", "staff_total"],
+        "كادر": ["Staff_Total", "staff_total"],
+        "مريض": ["Monthly_Patients", "patients", "monthly_patients", "عدد_المرضى"],
+        "تخصص": ["Departments", "departments", "specialties", "التخصصات"],
+        "قسم": ["Departments", "departments"],
+        "حالة": ["Status", "status", "الحالة"],
+    }
+
+    def _resolve_column(self, arabic_hint: str, available_keys: List[str]) -> Optional[str]:
+        """يجد أول عمود متاح يطابق التلميح العربي."""
+        candidates = self._ARABIC_COLUMN_HINTS.get(arabic_hint, [])
+        for c in candidates:
+            if c in available_keys:
+                return c
+            # Case-insensitive check
+            for k in available_keys:
+                if k.lower() == c.lower():
+                    return k
+        return None
     
     async def route_query(
         self, 
@@ -73,84 +134,34 @@ class SmartQueryRouter:
         elif target == "maintenance":
             return await self._query_maintenance(entities, query_type)
         else:
-            # FALLBACK: Use LLM to generate SQL (NEW)
+            # Phase 14D: LLM SQL generation is DISABLED — safe fallback only
             return await self._handle_generic_sql_query(question)
     
     async def _handle_generic_sql_query(self, question: str) -> Dict[str, Any]:
         """
-        Fallback: Generate SQL using LLM for unmatched patterns
-        
-        Uses sql_prompt_template.py for safe SQL generation
+        Phase 14D — LLM SQL generation is PERMANENTLY DISABLED.
+
+        القانون: LLM لا يُولّد SQL في مسار التنفيذ أبداً.
+        بدلاً من ذلك، يُعيد grounded=False ويترك للـ synthesizer
+        تلخيص "no_matching_pattern" للمستخدم.
+
+        محظوظ للمستقبل: يمكن تفعيل توليد SQL عبر LLM
+        في بيئة تجريبية معزولة فقط بعد مراجعة أمنية كاملة.
         """
-        try:
-            from .sql_prompt_template import get_sql_prompt, validate_sql, extract_sql_from_llm_response
-            from ai_model_router import TaskType
-            import os
-            
-            # Get LLM router (if available)
-            llm_router = None
-            try:
-                from ai_model_router import AIModelRouter
-                llm_router = AIModelRouter()
-            except:
-                logger.warning("⚠️ LLM router not available for SQL generation")
-                return {
-                    "success": False,
-                    "error": "Cannot generate SQL without LLM",
-                    "data": [],
-                    "count": 0
-                }
-            
-            # Generate SQL prompt
-            prompt = get_sql_prompt(question)
-            
-            logger.info(f"🧠 [SQL_GENERATION] Generating SQL for: {question}")
-            
-            # Call LLM
-            llm_response = await llm_router.generate(
-                prompt=prompt,
-                task_type=TaskType.NATURAL_LANGUAGE,
-                max_tokens=500
-            )
-            
-            # Extract SQL
-            sql = extract_sql_from_llm_response(llm_response.get("response", ""))
-            
-            # Validate SQL
-            is_valid, error_msg = validate_sql(sql)
-            if not is_valid:
-                logger.error(f"❌ [SQL_VALIDATION] Invalid SQL: {error_msg}")
-                return {
-                    "success": False,
-                    "error": f"SQL validation failed: {error_msg}",
-                    "data": [],
-                    "count": 0
-                }
-            
-            logger.info(f"✅ [SQL_GENERATION] Generated: {sql[:100]}...")
-            
-            # Execute SQL
-            async with self.db_pool.acquire() as conn:
-                rows = await conn.fetch(sql)
-                result = [dict(r) for r in rows]
-                
-                return {
-                    "success": True,
-                    "data": result,
-                    "count": len(result),
-                    "sql": sql,
-                    "method": "llm_generated_sql",
-                    "message": f"تم تنفيذ الاستعلام بنجاح"
-                }
-                
-        except Exception as e:
-            logger.error(f"❌ [SQL_GENERATION] Error: {e}")
-            return {
-                "success": False,
-                "error": str(e),
-                "data": [],
-                "count": 0
-            }
+        logger.info(
+            f"🔒 [SMART_ROUTER] no_matching_pattern for: {question[:60]} "
+            f"(LLM SQL generation disabled — Phase 14D)"
+        )
+        return {
+            "success": False,
+            "grounded": False,
+            "no_data": True,
+            "data": [],
+            "count": 0,
+            "error": "no_matching_pattern",
+            "message": "لا يوجد نمط محدد لهذا الاستعلام في الوقت الحالي.",
+            "method": "no_matching_pattern",
+        }
         query_type = entities.get("query_type", "count")
         
         logger.info(f"📊 [SMART_ROUTER] Target: {target}, Type: {query_type}")
@@ -331,7 +342,11 @@ class SmartQueryRouter:
             }
 
         status = entities.get("status")
-        
+
+        # default: if no query_type given, treat as list (overview/نبذة)
+        if not query_type:
+            query_type = "list"
+
         # COUNT queries
         if query_type == "count":
             if status:
@@ -619,6 +634,99 @@ class SmartQueryRouter:
                     detail_rows = await conn.fetch(detail_sql, tenant_id)
                     hospitals = [dict(r) for r in detail_rows]
             
+            # ── Dynamic fallback: if hardcoded column found nothing, discover actual columns ──
+            if int(row['hospital_count'] or 0) == 0:
+                available_keys = await self._discover_imported_properties(tenant_id, project_id)
+                beds_col = None
+                for hint in ["أسرة", "أسرّة", "سرير", "طاقة", "beds", "capacity"]:
+                    beds_col = self._resolve_column(hint, available_keys)
+                    if beds_col:
+                        break
+                if beds_col and beds_col != "Capacity_Beds":
+                    logger.info(f"🔄 [FALLBACK] Retrying with discovered beds column: {beds_col!r}")
+                    if project_id:
+                        dyn_sql = f"""
+                            SELECT
+                                COUNT(*) as hospital_count,
+                                SUM((properties->>{repr(beds_col)})::numeric)::int as total_beds,
+                                AVG((properties->>{repr(beds_col)})::numeric)::int as avg_beds,
+                                MAX((properties->>{repr(beds_col)})::numeric)::int as max_beds,
+                                MIN((properties->>{repr(beds_col)})::numeric)::int as min_beds
+                            FROM workspace.assets
+                            WHERE asset_type = 'ImportedPoint'
+                              AND properties->>{repr(beds_col)} IS NOT NULL
+                              AND deleted_at IS NULL
+                              AND project_id = $1
+                              AND tenant_id = $2
+                        """
+                        async with self.db_pool.acquire() as conn:
+                            row = await conn.fetchrow(dyn_sql, project_id, tenant_id)
+                            det_sql = f"""
+                                SELECT
+                                    COALESCE(properties->>'Name', asset_name) as name,
+                                    (properties->>{repr(beds_col)})::int as beds,
+                                    COALESCE(properties->>'Status', status) as status
+                                FROM workspace.assets
+                                WHERE asset_type = 'ImportedPoint'
+                                  AND properties->>{repr(beds_col)} IS NOT NULL
+                                  AND deleted_at IS NULL
+                                  AND project_id = $1
+                                  AND tenant_id = $2
+                                ORDER BY (properties->>{repr(beds_col)})::int DESC LIMIT 20
+                            """
+                            detail_rows = await conn.fetch(det_sql, project_id, tenant_id)
+                            hospitals = [dict(r) for r in detail_rows]
+                        sql = dyn_sql
+                    else:
+                        dyn_sql = f"""
+                            SELECT
+                                COUNT(*) as hospital_count,
+                                SUM((properties->>{repr(beds_col)})::numeric)::int as total_beds,
+                                AVG((properties->>{repr(beds_col)})::numeric)::int as avg_beds,
+                                MAX((properties->>{repr(beds_col)})::numeric)::int as max_beds,
+                                MIN((properties->>{repr(beds_col)})::numeric)::int as min_beds
+                            FROM workspace.assets
+                            WHERE asset_type = 'ImportedPoint'
+                              AND properties->>{repr(beds_col)} IS NOT NULL
+                              AND deleted_at IS NULL
+                              AND tenant_id = $1
+                        """
+                        async with self.db_pool.acquire() as conn:
+                            row = await conn.fetchrow(dyn_sql, tenant_id)
+                            det_sql = f"""
+                                SELECT
+                                    COALESCE(properties->>'Name', asset_name) as name,
+                                    (properties->>{repr(beds_col)})::int as beds,
+                                    COALESCE(properties->>'Status', status) as status
+                                FROM workspace.assets
+                                WHERE asset_type = 'ImportedPoint'
+                                  AND properties->>{repr(beds_col)} IS NOT NULL
+                                  AND deleted_at IS NULL
+                                  AND tenant_id = $1
+                                ORDER BY (properties->>{repr(beds_col)})::int DESC LIMIT 20
+                            """
+                            detail_rows = await conn.fetch(det_sql, tenant_id)
+                            hospitals = [dict(r) for r in detail_rows]
+                        sql = dyn_sql
+                elif not beds_col:
+                    # No beds column at all — report available columns
+                    avail_str = "، ".join(available_keys[:10]) if available_keys else "لا توجد بيانات"
+                    return {
+                        "success": True,
+                        "grounded": True,
+                        "source": "db",
+                        "project_id": project_id,
+                        "rows_count": 0,
+                        "data": {
+                            "hospital_count": 0,
+                            "total_beds": None,
+                            "available_columns": available_keys,
+                            "message": f"لم يتم العثور على عمود الأسرة. الأعمدة المتاحة: {avail_str}"
+                        },
+                        "sql_executed": sql,
+                        "method": "direct_sql_jsonb_fallback"
+                    }
+
             return {
                 "success": True,
                 "grounded": True,
@@ -682,6 +790,42 @@ class SmartQueryRouter:
                 async with self.db_pool.acquire() as conn:
                     rows = await conn.fetch(sql, tenant_id)
             hospitals = [dict(r) for r in rows]
+            # ── Dynamic fallback: if Capacity_Beds column had no data, re-query with discovered column ──
+            if len(hospitals) == 0:
+                available_keys = await self._discover_imported_properties(tenant_id, project_id)
+                beds_col = None
+                for hint in ["أسرة", "أسرّة", "سرير", "طاقة", "beds", "capacity"]:
+                    beds_col = self._resolve_column(hint, available_keys)
+                    if beds_col:
+                        break
+                staff_col = self._resolve_column("موظف", available_keys) or "Staff_Total"
+                patients_col = self._resolve_column("مريض", available_keys) or "Monthly_Patients"
+                depts_col = self._resolve_column("تخصص", available_keys) or self._resolve_column("قسم", available_keys) or "Departments"
+                if beds_col and beds_col != "Capacity_Beds":
+                    logger.info(f"🔄 [FALLBACK] Hospital list retry with beds={beds_col!r}, staff={staff_col!r}")
+                    dyn_sql = f"""
+                        SELECT
+                            COALESCE(properties->>'Name', asset_name) as name,
+                            (properties->>{repr(beds_col)})::int as beds,
+                            (properties->>{repr(staff_col)})::int as staff,
+                            (properties->>{repr(patients_col)})::int as monthly_patients,
+                            COALESCE(properties->>'Status', status) as status,
+                            COALESCE(properties->>{repr(depts_col)}, '') as departments
+                        FROM workspace.assets
+                        WHERE asset_type = 'ImportedPoint'
+                          AND properties->>{repr(beds_col)} IS NOT NULL
+                          AND deleted_at IS NULL
+                          {"AND project_id = $1 AND tenant_id = $2" if project_id else "AND tenant_id = $1"}
+                        ORDER BY (properties->>{repr(beds_col)})::int DESC NULLS LAST
+                        LIMIT 20
+                    """
+                    async with self.db_pool.acquire() as conn:
+                        if project_id:
+                            dyn_rows = await conn.fetch(dyn_sql, project_id, tenant_id)
+                        else:
+                            dyn_rows = await conn.fetch(dyn_sql, tenant_id)
+                    hospitals = [dict(r) for r in dyn_rows]
+                    sql = dyn_sql
             return {
                 "success": True,
                 "grounded": True,
@@ -692,11 +836,29 @@ class SmartQueryRouter:
                 "sql_executed": sql,
                 "method": "direct_sql_jsonb"
             }
-        
+
         # ── COUNT queries (general assets) ────────────────────────────────────
         if query_type == "count":
             # Phase 3: filter by semantic asset type if injected by context-aware intent
             asset_type_semantic = entities.get("asset_type_semantic")
+
+            # Auto-extract asset type from Arabic question if not explicitly set
+            if not asset_type_semantic and q_lower:
+                _ASSET_KW = [
+                    (["محطات الضخ", "محطة ضخ", "محطات ضخ", "ضخ"], "PumpStation"),
+                    (["مدرسة", "مدارس", "مدرس"], "School"),
+                    (["صمام", "صمامات", "مانع ارتداد"], "Valve"),
+                    (["خزان", "خزانات", "ريزرفوار"], "Reservoir"),
+                    (["عداد", "عدادات", "مياه"], "WaterMeter"),
+                    (["مستودع", "مستودعات", "depot"], "Depot"),
+                    (["استشعار", "حساس", "sensor", "مستشعر"], "Sensor"),
+                    (["أنبوب", "أنابيب", "خط أنابيب", "pipeline"], "Pipeline"),
+                ]
+                for keywords, atype in _ASSET_KW:
+                    if any(kw in q_lower for kw in keywords):
+                        asset_type_semantic = atype
+                        logger.info(f"🔍 [ASSET_TYPE_EXTRACT] Detected '{atype}' from question")
+                        break
 
             if asset_type_semantic:
                 # filtered count by asset type keyword (asset_name or properties->>'type')
@@ -710,6 +872,7 @@ class SmartQueryRouter:
                           AND tenant_id = $2
                           AND (
                             LOWER(asset_name) LIKE $3
+                            OR LOWER(COALESCE(asset_type, '')) LIKE $3
                             OR LOWER(COALESCE(properties->>'type', '')) LIKE $3
                             OR LOWER(COALESCE(properties->>'Name', '')) LIKE $3
                           )
@@ -725,6 +888,7 @@ class SmartQueryRouter:
                           AND tenant_id = $1
                           AND (
                             LOWER(asset_name) LIKE $2
+                            OR LOWER(COALESCE(asset_type, '')) LIKE $2
                             OR LOWER(COALESCE(properties->>'type', '')) LIKE $2
                             OR LOWER(COALESCE(properties->>'Name', '')) LIKE $2
                           )
@@ -734,6 +898,12 @@ class SmartQueryRouter:
                         row = await conn.fetchrow(sql, tenant_id, filter_pattern)
 
                 scope = f" في المشروع" if project_id else " في النظام"
+                _ARABIC_TYPE = {
+                    "PumpStation": "محطة ضخ", "School": "مدرسة", "Valve": "صمام",
+                    "Reservoir": "خزان", "WaterMeter": "عداد مياه", "Depot": "مستودع",
+                    "Sensor": "جهاز استشعار", "Pipeline": "خط أنابيب",
+                }
+                type_label = _ARABIC_TYPE.get(asset_type_semantic, asset_type_semantic)
                 return {
                     "success": True,
                     "grounded": True,
@@ -743,7 +913,7 @@ class SmartQueryRouter:
                     "data": {
                         "count": row["total"],
                         "asset_type": asset_type_semantic,
-                        "message": f"يوجد {row['total']} أصل من نوع {asset_type_semantic}{scope}",
+                        "message": f"يوجد {row['total']} {type_label}{scope}",
                     },
                     "sql_executed": sql,
                     "method": "direct_sql_typed_count",
@@ -966,9 +1136,20 @@ class SmartQueryRouter:
         entities: Dict[str, Any], 
         query_type: str
     ) -> Dict[str, Any]:
-        """استعلامات الموظفين"""
-        
+        """استعلامات الموظفين — مع فصل واضح بين الإداريين وموظفي المستشفيات"""
+
         department = entities.get("department")
+        question   = entities.get("question", "").lower()
+
+        # ── توجيه ذكي: إذا السؤال عن موظفي المستشفيات → حوّل لـ hospital_staff ──
+        _HOSPITAL_WORDS = ["مستشفى", "مستشفيات", "hospital", "hospitals", "طبي", "طبية",
+                           "صحي", "صحية", "clinic", "عيادة", "medical", "طواقم", "كادر طبي"]
+        if any(w in question for w in _HOSPITAL_WORDS):
+            logger.info("🔄 [EMPLOYEE→HOSPITAL] Redirecting staff query to hospital_staff path")
+            return await self._query_assets(
+                {**entities, "target": "assets", "query_type": "hospital_staff"},
+                "hospital_staff"
+            )
         
         # COUNT queries
         if query_type == "count":
@@ -998,16 +1179,19 @@ class SmartQueryRouter:
             else:
                 # عد جميع الموظفين
                 sql = "SELECT COUNT(*) as count FROM workspace.employees"
-                logger.info(f"🔍 [SQL] Counting all employees")
+                logger.info(f"🔍 [SQL] Counting all admin employees")
                 async with self.db_pool.acquire() as conn:
                     row = await conn.fetchrow(sql)
                     count = row['count']
                     
                     return {
                         "success": True,
+                        "grounded": True,
+                        "source": "db",
                         "data": {
                             "count": count,
-                            "message": f"يوجد {count} موظف في النظام"
+                            "source_table": "workspace.employees",
+                            "message": f"في النظام الإداري {count} موظف. (ملاحظة: هذا غير موظفي المستشفيات المرفوعين — اسأل عن 'موظفي المستشفيات' للحصول على العدد الكامل)"
                         },
                         "sql_executed": sql,
                         "method": "direct_sql"

@@ -683,10 +683,15 @@ async def get_alert_summary(
         )
         
     except Exception as e:
-        logger.error(f"Error fetching alert summary: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to fetch alert summary: {str(e)}"
+        logger.error(f"Error fetching alert summary (table may not exist): {e}")
+        return AlertSummary(
+            total_alerts=0,
+            critical_count=0,
+            high_count=0,
+            moderate_count=0,
+            low_count=0,
+            total_estimated_cost=0.0,
+            avg_confidence=0.0
         )
 
 

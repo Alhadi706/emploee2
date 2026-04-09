@@ -1,0 +1,827 @@
+"""
+Satellite Indicator Service — Phase S3
+======================================
+Generic multi-indicator computation engine.
+Supports NDVI, NDWI, NBR, SAVI, EVI, BAI and any derived composite.
+
+Pipeline:
+  satellite_data.raster_tiles (PostGIS)
+    → numpy arrays (per band)
+    → indicator computation (reuses satellite_change_detection detectors)
+    → satellite_intelligence.indicator_results_summary  (persisted)
+    → satellite_intelligence.intelligence_outputs        (derived)
+    → satellite_intelligence.scene_comparisons          (multi-scene)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import psycopg2
+import psycopg2.extras
+
+from satellite_change_detection import (
+    NDVIChangeDetector,
+    NDWIChangeDetector,
+    NBRChangeDetector,
+)
+
+logger = logging.getLogger(__name__)
+
+DB_CONFIG: Dict[str, Any] = {
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": int(os.getenv("DB_PORT", "5433")),
+    "database": os.getenv("DB_NAME", "digital_employees"),
+    "user": os.getenv("DB_USER", "digital"),
+    "password": os.getenv("DB_PASSWORD", "DigitalPass2026!"),
+}
+
+DEFAULT_SCALE_FACTOR = 0.0001
+
+# ── Band requirements per indicator ───────────────────────────────────────────
+BAND_REQUIREMENTS: Dict[str, Dict[str, str]] = {
+    "ndvi":  {"red": "B04", "nir": "B08"},
+    "ndwi":  {"green": "B03", "nir": "B08"},
+    "mndwi": {"green": "B03", "swir1": "B11"},
+    "nbr":   {"nir": "B08", "swir2": "B12"},
+    "dnbr":  {"nir": "B08", "swir2": "B12"},       # requires two scenes
+    "ndbi":  {"nir": "B08", "swir1": "B11"},
+    "savi":  {"red": "B04", "nir": "B08"},
+    "evi":   {"blue": "B02", "red": "B04", "nir": "B08"},
+    "bai":   {"red": "B04", "nir": "B08"},
+    "bsi":   {"blue": "B02", "red": "B04", "nir": "B08", "swir1": "B11"},
+}
+
+# ── Magnitude thresholds for intelligence classification ───────────────────────
+MAGNITUDE_THRESHOLDS: Dict[str, Tuple[float, float, float, float]] = {
+    # indicator → (none, minor, moderate, significant) upper bound
+    "ndvi":  (0.0,  0.1,  0.2,  0.35),
+    "ndwi":  (0.0,  0.05, 0.15, 0.25),
+    "mndwi": (0.0,  0.05, 0.15, 0.25),
+    "nbr":   (0.0,  0.1,  0.27, 0.44),
+    "ndbi":  (0.0,  0.1,  0.2,  0.35),
+    "savi":  (0.0,  0.1,  0.2,  0.35),
+    "evi":   (0.0,  0.1,  0.2,  0.35),
+    "bai":   (0.0,  10,   50,   100),
+    "bsi":   (0.0,  0.1,  0.2,  0.35),
+}
+
+# ── Intelligence output derivation config ─────────────────────────────────────
+INTELLIGENCE_RULES: Dict[str, Dict] = {
+    "vegetation_stress": {
+        "sources": ["ndvi", "evi", "savi"],
+        "low_threshold": 0.2,
+        "high_threshold": 0.4,
+        "description": "Vegetation health deterioration (drought, disease, clearing)",
+    },
+    "flood_exposure": {
+        "sources": ["ndwi", "mndwi"],
+        "low_threshold": 0.1,
+        "high_threshold": 0.25,
+        "description": "Surface water anomaly — potential flooding",
+    },
+    "fire_risk": {
+        "sources": ["nbr", "bai"],
+        "low_threshold": 0.15,
+        "high_threshold": 0.35,
+        "description": "Fire scar or active burn signature",
+    },
+    "urban_expansion": {
+        "sources": ["ndbi", "bsi"],
+        "low_threshold": 0.15,
+        "high_threshold": 0.3,
+        "description": "Increase in built-up or bare surface area",
+    },
+}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _safe_float(v: Any, default: float = 0.0) -> float:
+    try:
+        return float(v) if v is not None else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _change_magnitude_label(delta: float, indicator_key: str) -> str:
+    thresholds = MAGNITUDE_THRESHOLDS.get(indicator_key, (0.0, 0.1, 0.2, 0.35))
+    a = abs(delta)
+    if a <= thresholds[0]:
+        return "none"
+    elif a <= thresholds[1]:
+        return "minor"
+    elif a <= thresholds[2]:
+        return "moderate"
+    elif a <= thresholds[3]:
+        return "significant"
+    else:
+        return "critical"
+
+
+def _intel_classification(mean_value: float, low: float, high: float) -> str:
+    v = abs(mean_value)
+    if v < low:
+        return "none"
+    elif v < high:
+        return "moderate"
+    else:
+        return "high"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class SatelliteIndicatorService:
+    """Generic multi-indicator service backed by PostGIS raster storage."""
+
+    def __init__(self) -> None:
+        self._ndvi_det = NDVIChangeDetector(threshold=0.2)
+        self._ndwi_det = NDWIChangeDetector(threshold=0.2)
+        self._nbr_det = NBRChangeDetector()
+
+    # ── DB helpers ────────────────────────────────────────────────────────────
+
+    def _conn(self):
+        return psycopg2.connect(**DB_CONFIG)
+
+    def _load_band(
+        self, cur, scene_id: str, band_name: str
+    ) -> Optional[np.ndarray]:
+        cur.execute(
+            """
+            SELECT ST_DumpValues(rast, 1) AS vals,
+                   ST_BandPixelType(rast, 1) AS pixel_type
+            FROM satellite_data.raster_tiles
+            WHERE scene_id = %s AND band_name = %s
+            LIMIT 1;
+            """,
+            (scene_id, band_name),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        raw = np.array(row["vals"], dtype=np.float32)
+        scale = 1.0 if row["pixel_type"] == "32BF" else DEFAULT_SCALE_FACTOR
+        return raw * scale
+
+    def _scene_uid_to_id(
+        self, cur, scene_uid: str
+    ) -> Optional[Tuple[int, str]]:
+        """Return (si_scene_id, scene_uid) — scene_uid doubles as raster_tiles.scene_id."""
+        cur.execute(
+            """
+            SELECT s.id, s.scene_uid
+            FROM satellite_intelligence.scenes s
+            WHERE s.scene_uid = %s
+            LIMIT 1;
+            """,
+            (scene_uid,),
+        )
+        row = cur.fetchone()
+        return (row["id"], row["scene_uid"]) if row else None
+
+    def _get_scene_meta(self, cur, scene_uid: str) -> Optional[Dict]:
+        # Try satellite_intelligence.scenes first (authoritative)
+        cur.execute(
+            """
+            SELECT scene_uid, acquisition_date, data_source
+            FROM satellite_intelligence.scenes
+            WHERE scene_uid = %s;
+            """,
+            (scene_uid,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        # Also try to get centroid from satellite_data.sentinel2_scenes
+        cur.execute(
+            """
+            SELECT ST_X(ST_Centroid(bbox)) AS cx, ST_Y(ST_Centroid(bbox)) AS cy
+            FROM satellite_data.sentinel2_scenes
+            WHERE scene_id = %s;
+            """,
+            (scene_uid,),
+        )
+        meta_row = cur.fetchone()
+        cx = float(meta_row["cx"]) if meta_row and meta_row["cx"] else 13.2
+        cy = float(meta_row["cy"]) if meta_row and meta_row["cy"] else 32.85
+        return {
+            "scene_id": row["scene_uid"],
+            "acquisition_date": row["acquisition_date"],
+            "center_lon": cx,
+            "center_lat": cy,
+            "data_source": row["data_source"] or "sentinel2",
+        }
+
+    def _available_bands(self, cur, scene_uid: str) -> List[str]:
+        cur.execute(
+            "SELECT DISTINCT band_name FROM satellite_data.raster_tiles WHERE scene_id = %s;",
+            (scene_uid,),
+        )
+        return [r["band_name"] for r in cur.fetchall()]
+
+    # ── Indicator computation ─────────────────────────────────────────────────
+
+    def _compute_ndvi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        arr = self._ndvi_det.calculate_ndvi(bands["nir"], bands["red"])
+        return arr, {"formula": "(NIR-RED)/(NIR+RED)"}
+
+    def _compute_ndwi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        arr = self._ndwi_det.calculate_ndwi(bands["green"], bands["nir"])
+        return arr, {"formula": "(GREEN-NIR)/(GREEN+NIR)"}
+
+    def _compute_mndwi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        g, s = bands["green"], bands["swir1"]
+        denom = np.where(g + s == 0, 1e-8, g + s)
+        arr = np.clip((g - s) / denom, -1, 1)
+        return arr, {"formula": "(GREEN-SWIR1)/(GREEN+SWIR1)"}
+
+    def _compute_nbr(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        arr = self._nbr_det.calculate_nbr(bands["nir"], bands["swir2"])
+        return arr, {"formula": "(NIR-SWIR2)/(NIR+SWIR2)"}
+
+    def _compute_ndbi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        nir, s1 = bands["nir"], bands["swir1"]
+        denom = np.where(nir + s1 == 0, 1e-8, nir + s1)
+        arr = np.clip((s1 - nir) / denom, -1, 1)
+        return arr, {"formula": "(SWIR1-NIR)/(SWIR1+NIR)"}
+
+    def _compute_savi(
+        self, bands: Dict[str, np.ndarray], L: float = 0.5
+    ) -> Tuple[np.ndarray, Dict]:
+        nir, red = bands["nir"], bands["red"]
+        denom = np.where(nir + red + L == 0, 1e-8, nir + red + L)
+        arr = np.clip(((nir - red) / denom) * (1 + L), -1.5, 1.5)
+        return arr, {"formula": f"((NIR-RED)/(NIR+RED+{L}))*(1+{L})", "L": L}
+
+    def _compute_evi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        nir, red, blue = bands["nir"], bands["red"], bands["blue"]
+        denom = np.where(
+            nir + 6 * red - 7.5 * blue + 1 == 0,
+            1e-8,
+            nir + 6 * red - 7.5 * blue + 1,
+        )
+        arr = np.clip(2.5 * (nir - red) / denom, -1, 1)
+        return arr, {"formula": "2.5*(NIR-RED)/(NIR+6*RED-7.5*BLUE+1)"}
+
+    def _compute_bai(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        nir, red = bands["nir"], bands["red"]
+        denom = (0.1 - red) ** 2 + (0.06 - nir) ** 2
+        denom = np.where(denom == 0, 1e-8, denom)
+        arr = np.clip(1.0 / denom, 0, 1000)
+        return arr, {"formula": "1/((0.1-RED)^2+(0.06-NIR)^2)"}
+
+    def _compute_bsi(
+        self, bands: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, Dict]:
+        b, r = bands["blue"], bands["red"]
+        nir, s1 = bands["nir"], bands["swir1"]
+        num = (s1 + r) - (nir + b)
+        denom = np.where((s1 + r) + (nir + b) == 0, 1e-8, (s1 + r) + (nir + b))
+        arr = np.clip(num / denom, -1, 1)
+        return arr, {"formula": "((SWIR1+RED)-(NIR+BLUE))/((SWIR1+RED)+(NIR+BLUE))"}
+
+    _COMPUTE_MAP = {
+        "ndvi": _compute_ndvi,
+        "ndwi": _compute_ndwi,
+        "mndwi": _compute_mndwi,
+        "nbr": _compute_nbr,
+        "ndbi": _compute_ndbi,
+        "savi": _compute_savi,
+        "evi": _compute_evi,
+        "bai": _compute_bai,
+        "bsi": _compute_bsi,
+    }
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    def list_supported_indicators(self) -> List[Dict]:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT indicator_key, display_name, category, formula,
+                           bands_required, value_range, use_cases,
+                           requires_swir, requires_thermal, is_active
+                    FROM satellite_intelligence.indicator_catalog
+                    ORDER BY category, indicator_key;
+                    """
+                )
+                return [dict(r) for r in cur.fetchall()]
+
+    def compute_indicator(
+        self, scene_uid: str, indicator_type: str
+    ) -> Dict[str, Any]:
+        """
+        Compute a single indicator for a scene and persist to indicator_results_summary.
+        Returns dict with stats + result_id.
+        """
+        if indicator_type not in self._COMPUTE_MAP:
+            raise ValueError(f"Unsupported indicator: {indicator_type}")
+
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                # Resolve scene
+                ids = self._scene_uid_to_id(cur, scene_uid)
+                if ids is None:
+                    raise ValueError(f"Scene not found: {scene_uid}")
+                si_scene_id, sid = ids  # sid == raster_tiles.scene_id
+
+                # Check available bands
+                avail = self._available_bands(cur, sid)
+                bmap = BAND_REQUIREMENTS[indicator_type]
+                missing = {
+                    role: band
+                    for role, band in bmap.items()
+                    if band not in avail
+                }
+                if missing:
+                    raise ValueError(
+                        f"Scene {sid} missing bands for {indicator_type}: "
+                        f"{list(missing.values())} (have {avail})"
+                    )
+
+                # Load bands
+                bands: Dict[str, np.ndarray] = {}
+                for role, band_name in bmap.items():
+                    arr = self._load_band(cur, sid, band_name)
+                    if arr is None:
+                        raise RuntimeError(
+                            f"Could not load band {band_name} for {sid}"
+                        )
+                    bands[role] = arr
+
+                # Scene metadata
+                meta = self._get_scene_meta(cur, sid)
+                # Prefer pixel_type check for real/simulated detection
+                cur.execute(
+                    "SELECT ST_BandPixelType(rast,1) FROM satellite_data.raster_tiles "
+                    "WHERE scene_id=%s LIMIT 1;",
+                    (sid,),
+                )
+                pt_row = cur.fetchone()
+                is_real = (pt_row and pt_row["st_bandpixeltype"] == "32BF") if pt_row else False
+
+                # Compute
+                compute_fn = self._COMPUTE_MAP[indicator_type]
+                indicator_arr, extra_info = compute_fn(self, bands)
+
+                # Stats
+                flat = indicator_arr.flatten()
+                valid_mask = np.isfinite(flat)
+                valid_flat = flat[valid_mask]
+
+                mean_val = float(np.mean(valid_flat)) if len(valid_flat) else 0.0
+                std_val = float(np.std(valid_flat)) if len(valid_flat) else 0.0
+                min_val = float(np.min(valid_flat)) if len(valid_flat) else 0.0
+                max_val = float(np.max(valid_flat)) if len(valid_flat) else 0.0
+                pixel_count = int(flat.size)
+                valid_pct = round(float(len(valid_flat) / pixel_count * 100), 2) if pixel_count else 0.0
+
+                actual_band_map = {role: bmap[role] for role in bmap}
+
+                # Find latest analysis_run for this scene (or create a placeholder one)
+                cur.execute(
+                    """
+                    SELECT id FROM satellite_intelligence.analysis_runs
+                    WHERE scene_id = %s
+                    ORDER BY started_at DESC LIMIT 1;
+                    """,
+                    (si_scene_id,),
+                )
+                ar_row = cur.fetchone()
+                if ar_row is None:
+                    cur.execute(
+                        """
+                        INSERT INTO satellite_intelligence.analysis_runs
+                            (scene_id, analysis_type, status, started_at, finished_at,
+                             stats, is_valid, data_is_real)
+                        VALUES (%s, %s, 'success', NOW(), NOW(), %s, TRUE, %s)
+                        RETURNING id;
+                        """,
+                        (
+                            si_scene_id,
+                            indicator_type,
+                            json.dumps({"auto_created": True}),
+                            is_real,
+                        ),
+                    )
+                    analysis_run_id = cur.fetchone()["id"]
+                else:
+                    analysis_run_id = ar_row["id"]
+
+                # Persist result — use actual column names of indicator_results_summary
+                cur.execute(
+                    """
+                    INSERT INTO satellite_intelligence.indicator_results_summary
+                        (scene_id, analysis_run_id, analysis_type,
+                         indicator_mean, indicator_std, indicator_min, indicator_max,
+                         band_map, valid_pixel_pct, pixel_count,
+                         data_is_real, center_lat, center_lon)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (analysis_run_id, analysis_type) DO UPDATE SET
+                        indicator_mean = EXCLUDED.indicator_mean,
+                        indicator_std  = EXCLUDED.indicator_std,
+                        indicator_min  = EXCLUDED.indicator_min,
+                        indicator_max  = EXCLUDED.indicator_max,
+                        band_map       = EXCLUDED.band_map,
+                        valid_pixel_pct = EXCLUDED.valid_pixel_pct,
+                        pixel_count    = EXCLUDED.pixel_count,
+                        data_is_real   = EXCLUDED.data_is_real,
+                        computed_at    = NOW()
+                    RETURNING id;
+                    """,
+                    (
+                        si_scene_id,
+                        analysis_run_id,
+                        indicator_type,
+                        mean_val,
+                        std_val,
+                        min_val,
+                        max_val,
+                        json.dumps(actual_band_map),
+                        valid_pct,
+                        pixel_count,
+                        is_real,
+                        meta["center_lat"] if meta else 32.85,
+                        meta["center_lon"] if meta else 13.2,
+                    ),
+                )
+                result_id = cur.fetchone()["id"]
+                conn.commit()
+
+                logger.info(
+                    "Computed %s for scene %s: mean=%.4f result_id=%d",
+                    indicator_type,
+                    scene_uid,
+                    mean_val,
+                    result_id,
+                )
+
+                return {
+                    "result_id": result_id,
+                    "scene_uid": scene_uid,
+                    "indicator_type": indicator_type,
+                    "mean": mean_val,
+                    "std": std_val,
+                    "min": min_val,
+                    "max": max_val,
+                    "pixel_count": pixel_count,
+                    "valid_pixel_pct": valid_pct,
+                    "band_map": actual_band_map,
+                    "data_is_real": is_real,
+                    "computed_at": datetime.now(timezone.utc).isoformat(),
+                }
+
+    def compute_all_indicators(self, scene_uid: str) -> List[Dict]:
+        """Compute every supported indicator for which the scene has bands."""
+        results = []
+        for key in BAND_REQUIREMENTS:
+            if key == "dnbr":
+                continue  # requires two scenes
+            try:
+                r = self.compute_indicator(scene_uid, key)
+                results.append(r)
+            except ValueError as exc:
+                logger.debug("Skipped %s for %s: %s", key, scene_uid, exc)
+        return results
+
+    def list_results(
+        self,
+        scene_uid: Optional[str] = None,
+        indicator_type: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict]:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                filters = []
+                params: List[Any] = []
+
+                if scene_uid:
+                    filters.append("s.scene_uid = %s")
+                    params.append(scene_uid)
+                if indicator_type:
+                    filters.append("r.analysis_type = %s")
+                    params.append(indicator_type)
+
+                where = ("WHERE " + " AND ".join(filters)) if filters else ""
+
+                cur.execute(
+                    f"""
+                    SELECT r.id, r.analysis_type AS indicator_type,
+                           r.indicator_mean AS mean_value, r.indicator_std AS std_value,
+                           r.indicator_min AS min_value, r.indicator_max AS max_value,
+                           r.pixel_count, r.valid_pixel_pct, r.band_map,
+                           r.data_is_real, r.computed_at,
+                           s.scene_uid
+                    FROM satellite_intelligence.indicator_results_summary r
+                    JOIN satellite_intelligence.scenes s ON s.id = r.scene_id
+                    {where}
+                    ORDER BY r.computed_at DESC
+                    LIMIT %s;
+                    """,
+                    params + [limit],
+                )
+                return [dict(row) for row in cur.fetchall()]
+
+    # ── Change detection (scene comparison) ──────────────────────────────────
+
+    def compare_scenes(
+        self,
+        before_uid: str,
+        after_uid: str,
+        indicator_type: str,
+    ) -> Dict[str, Any]:
+        """
+        Compare two scenes for the same indicator and write to scene_comparisons.
+        Both scenes must have the required bands for the indicator.
+        """
+        if indicator_type not in self._COMPUTE_MAP:
+            raise ValueError(f"Unsupported indicator: {indicator_type}")
+
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                ids_before = self._scene_uid_to_id(cur, before_uid)
+                ids_after = self._scene_uid_to_id(cur, after_uid)
+                if ids_before is None:
+                    raise ValueError(f"Scene not found: {before_uid}")
+                if ids_after is None:
+                    raise ValueError(f"Scene not found: {after_uid}")
+
+                si_before_id, sid_before = ids_before
+                si_after_id, sid_after = ids_after
+
+                bmap = BAND_REQUIREMENTS[indicator_type]
+                compute_fn = self._COMPUTE_MAP[indicator_type]
+
+                def _load_bands(the_sid: str) -> Dict[str, np.ndarray]:
+                    loaded: Dict[str, np.ndarray] = {}
+                    for role, band_name in bmap.items():
+                        arr = self._load_band(cur, the_sid, band_name)
+                        if arr is None:
+                            raise ValueError(
+                                f"Missing band {band_name} in scene {the_sid}"
+                            )
+                        loaded[role] = arr
+                    return loaded
+
+                arr_before, _ = compute_fn(self, _load_bands(sid_before))
+                arr_after, _ = compute_fn(self, _load_bands(sid_after))
+
+                # Align shapes (trim to common size)
+                r = min(arr_before.shape[0], arr_after.shape[0])
+                c = min(arr_before.shape[1], arr_after.shape[1])
+                delta = arr_after[:r, :c] - arr_before[:r, :c]
+                flat = delta.flatten()
+
+                delta_mean = float(np.nanmean(flat))
+                delta_std = float(np.nanstd(flat))
+                threshold = 0.05
+                pct_inc = float(np.sum(flat > threshold) / flat.size * 100)
+                pct_dec = float(np.sum(flat < -threshold) / flat.size * 100)
+                magnitude = _change_magnitude_label(delta_mean, indicator_type)
+
+                is_real = False
+                cur.execute(
+                    "SELECT ST_BandPixelType(rast,1) FROM satellite_data.raster_tiles "
+                    "WHERE scene_id=%s LIMIT 1;",
+                    (sid_after,),
+                )
+                pt = cur.fetchone()
+                is_real = pt is not None and pt["st_bandpixeltype"] == "32BF"
+
+                cur.execute(
+                    """
+                    INSERT INTO satellite_intelligence.scene_comparisons
+                        (scene_before_id, scene_after_id, indicator_type,
+                         delta_mean, delta_std,
+                         pct_pixels_increased, pct_pixels_decreased,
+                         change_threshold, change_magnitude, data_is_real, details)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (scene_before_id, scene_after_id, indicator_type)
+                    DO UPDATE SET
+                        delta_mean = EXCLUDED.delta_mean,
+                        delta_std = EXCLUDED.delta_std,
+                        pct_pixels_increased = EXCLUDED.pct_pixels_increased,
+                        pct_pixels_decreased = EXCLUDED.pct_pixels_decreased,
+                        change_magnitude = EXCLUDED.change_magnitude,
+                        computed_at = NOW()
+                    RETURNING id;
+                    """,
+                    (
+                        si_before_id,
+                        si_after_id,
+                        indicator_type,
+                        delta_mean,
+                        delta_std,
+                        pct_inc,
+                        pct_dec,
+                        threshold,
+                        magnitude,
+                        is_real,
+                        json.dumps(
+                            {
+                                "before": sid_before,
+                                "after": sid_after,
+                                "pixel_count": int(flat.size),
+                            }
+                        ),
+                    ),
+                )
+                comp_id = cur.fetchone()["id"]
+                conn.commit()
+
+                return {
+                    "comparison_id": comp_id,
+                    "before_uid": before_uid,
+                    "after_uid": after_uid,
+                    "indicator_type": indicator_type,
+                    "delta_mean": round(delta_mean, 6),
+                    "delta_std": round(delta_std, 6),
+                    "pct_pixels_increased": round(pct_inc, 2),
+                    "pct_pixels_decreased": round(pct_dec, 2),
+                    "change_magnitude": magnitude,
+                    "data_is_real": is_real,
+                    "computed_at": datetime.now(timezone.utc).isoformat(),
+                }
+
+    def list_comparisons(
+        self,
+        indicator_type: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict]:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                where = "WHERE c.indicator_type = %s" if indicator_type else ""
+                params = [indicator_type] if indicator_type else []
+                cur.execute(
+                    f"""
+                    SELECT c.id, c.indicator_type,
+                           sb.scene_uid AS before_uid,
+                           sa.scene_uid AS after_uid,
+                           c.delta_mean, c.delta_std,
+                           c.pct_pixels_increased, c.pct_pixels_decreased,
+                           c.change_magnitude, c.data_is_real, c.computed_at
+                    FROM satellite_intelligence.scene_comparisons c
+                    JOIN satellite_intelligence.scenes sb ON sb.id = c.scene_before_id
+                    JOIN satellite_intelligence.scenes sa ON sa.id = c.scene_after_id
+                    {where}
+                    ORDER BY c.computed_at DESC
+                    LIMIT %s;
+                    """,
+                    params + [limit],
+                )
+                return [dict(r) for r in cur.fetchall()]
+
+    # ── Intelligence output derivation ────────────────────────────────────────
+
+    def derive_intelligence_output(
+        self, scene_uid: str, output_type: str
+    ) -> Dict[str, Any]:
+        """
+        Derive a high-level intelligence output (e.g., vegetation_stress)
+        by aggregating previously computed indicator results for the scene.
+        """
+        rule = INTELLIGENCE_RULES.get(output_type)
+        if rule is None:
+            raise ValueError(
+                f"Unknown intelligence output type: {output_type}. "
+                f"Valid: {list(INTELLIGENCE_RULES)}"
+            )
+
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                ids = self._scene_uid_to_id(cur, scene_uid)
+                if ids is None:
+                    raise ValueError(f"Scene not found: {scene_uid}")
+                si_scene_id, _ = ids
+
+                # Gather latest results for each source indicator
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (analysis_type)
+                           id, analysis_type AS indicator_type,
+                           indicator_mean AS mean_value,
+                           data_is_real
+                    FROM satellite_intelligence.indicator_results_summary
+                    WHERE scene_id = %s
+                      AND analysis_type = ANY(%s)
+                    ORDER BY analysis_type, computed_at DESC;
+                    """,
+                    (si_scene_id, rule["sources"]),
+                )
+                rows = cur.fetchall()
+
+                if not rows:
+                    raise RuntimeError(
+                        f"No indicator results found for scene {scene_uid}. "
+                        "Compute indicators first."
+                    )
+
+                source_run_ids = [r["id"] for r in rows]
+                source_types = [r["indicator_type"] for r in rows]
+                mean_values = [_safe_float(r["mean_value"]) for r in rows]
+                combined_signal = float(np.mean(np.abs(mean_values)))
+                is_real = any(r["data_is_real"] for r in rows)
+
+                classification = _intel_classification(
+                    combined_signal,
+                    rule["low_threshold"],
+                    rule["high_threshold"],
+                )
+
+                # Promote to critical if combined signal very high
+                if combined_signal > rule["high_threshold"] * 1.8:
+                    classification = "critical"
+
+                details = {
+                    "rule": output_type,
+                    "sources_used": source_types,
+                    "mean_values": {
+                        r["indicator_type"]: round(_safe_float(r["mean_value"]), 6)
+                        for r in rows
+                    },
+                    "combined_signal": round(combined_signal, 6),
+                    "description": rule["description"],
+                }
+
+                cur.execute(
+                    """
+                    INSERT INTO satellite_intelligence.intelligence_outputs
+                        (output_type, scene_id, source_run_ids,
+                         source_indicator_types, classification,
+                         data_is_real, scene_date, details)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id;
+                    """,
+                    (
+                        output_type,
+                        si_scene_id,
+                        source_run_ids,
+                        source_types,
+                        classification,
+                        is_real,
+                        None,  # scene_date from meta if needed
+                        json.dumps(details),
+                    ),
+                )
+                output_id = cur.fetchone()["id"]
+                conn.commit()
+
+                return {
+                    "output_id": output_id,
+                    "scene_uid": scene_uid,
+                    "output_type": output_type,
+                    "classification": classification,
+                    "combined_signal": round(combined_signal, 6),
+                    "sources": source_types,
+                    "data_is_real": is_real,
+                    "details": details,
+                    "computed_at": datetime.now(timezone.utc).isoformat(),
+                }
+
+    def list_intelligence_outputs(
+        self,
+        output_type: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict]:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                where = "WHERE o.output_type = %s" if output_type else ""
+                params = [output_type] if output_type else []
+                cur.execute(
+                    f"""
+                    SELECT o.id, o.output_type, o.classification,
+                           o.source_indicator_types, o.confidence,
+                           o.data_is_real, o.scene_date, o.computed_at,
+                           s.scene_uid, o.details
+                    FROM satellite_intelligence.intelligence_outputs o
+                    LEFT JOIN satellite_intelligence.scenes s ON s.id = o.scene_id
+                    {where}
+                    ORDER BY o.computed_at DESC
+                    LIMIT %s;
+                    """,
+                    params + [limit],
+                )
+                return [dict(r) for r in cur.fetchall()]

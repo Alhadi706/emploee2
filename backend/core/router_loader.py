@@ -118,6 +118,34 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "description": "Phase 6 - Satellite imagery and analysis"
         },
         {
+            "name": "Satellite Intelligence Domain (S2)",
+            "import_path": "gis_satellite.domain_api",
+            "router_var": "domain_router",
+            "prefix": "/api/v1",
+            "description": "Phase S2 - Canonical satellite_intelligence domain foundation"
+        },
+        {
+            "name": "Satellite Intelligence Generalization (S3)",
+            "import_path": "gis_satellite.intelligence_api",
+            "router_var": "intelligence_router",
+            "prefix": "/api/v1",
+            "description": "Phase S3 - Generic indicators, comparisons, intelligence outputs"
+        },
+        {
+            "name": "Satellite Operational Workflows (S4)",
+            "import_path": "gis_satellite.ops_api",
+            "router_var": "ops_router",
+            "prefix": "/api/v1",
+            "description": "Phase S4 - Orchestrated operational intelligence workflows"
+        },
+        {
+            "name": "Satellite Intelligence Contracts (S5)",
+            "import_path": "gis_satellite.summary_api",
+            "router_var": "summary_router",
+            "prefix": "/api/v1",
+            "description": "Phase S5 - Canonical consumer contracts with confidence, validity, and semantics"
+        },
+        {
             "name": "GIS Analysis Routes",
             "import_path": "gis.analysis_routes",
             "router_var": "router",

@@ -75,7 +75,7 @@ class AIResponse(BaseModel):
     """رد AI — Phase 13D: structured error contract (no hardcoded fallback text)"""
     success: bool
     answer: Optional[str] = None
-    data: Optional[List[Dict[str, Any]]] = None
+    data: Optional[Any] = None  # S9.1/S10: broker/QI/handoff dict OR tabular list
     sql: Optional[str] = None
     mode_used: Optional[str] = None
     confidence: Optional[float] = None
@@ -508,6 +508,8 @@ async def ai_ask(request: AIRequest, http_request: Request = None):
             prediction=result.get("prediction"),
             simulation=result.get("simulation"),
             map_actions=map_actions,
+            # S9.1 / S10: broker context + quantified intelligence
+            data=result.get("data"),
         )
 
     except Exception as e:

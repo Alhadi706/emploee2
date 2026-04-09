@@ -245,6 +245,26 @@ class IntentEngine:
                 f"🎯 [CONTEXT_HINT] Status query → asset_type={context_hint['selected_type']}"
             )
 
+        # ── CASE 3: سؤال موظفين عام + الطبقة النشطة مستشفيات → hospital_staff ──
+        # يمنع خلط "15 موظف إداري" مع "7050 موظف مستشفيات"
+        _HOSPITAL_LAYER_HINTS = {"hospital", "مستشفى", "مستشفيات", "hospitals", "clinic", "medical", "طبي", "صحي"}
+        _active_layer_lower = (context_hint.get("active_layer") or "").lower().strip()
+        _is_hospital_layer = any(h in _active_layer_lower for h in _HOSPITAL_LAYER_HINTS)
+
+        if (
+            _is_hospital_layer
+            and entities.get("target") == "employees"
+            and not any(w in entities.get("question", "").lower() for w in ["إداري", "نظام", "admin", "الإدارة"])
+        ):
+            entities["target"]     = "assets"
+            entities["query_type"] = "hospital_staff"
+            intent.metadata["context_enriched"]    = True
+            intent.metadata["rerouted_from"]        = "employees→hospital_staff"
+            intent.metadata["active_layer"]         = _active_layer_lower
+            logger.info(
+                f"🔄 [CONTEXT_HINT] Rerouted employees→hospital_staff (layer={_active_layer_lower})"
+            )
+
         return intent
 
     # ── End Phase 3 helpers ────────────────────────────────────────────────
@@ -256,6 +276,21 @@ class IntentEngine:
             # QUERY PATTERNS (استعلام) - ENHANCED with more Arabic patterns
             # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             IntentType.QUERY.value: [
+                # ─── استعلام متعدد الوحدات — أولوية قصوى ───────────────────────
+                {
+                    "pattern": r"(مشاريع|projects).*(موظفين|employees|عمال)",
+                    "confidence": 0.97,
+                    "tools": ["get_all_projects", "get_all_employees"],
+                    "entities": {"target": "multi:projects+employees"}
+                },
+                {
+                    "pattern": r"(موظفين|employees).*(مشاريع|projects)",
+                    "confidence": 0.97,
+                    "tools": ["get_all_projects", "get_all_employees"],
+                    "entities": {"target": "multi:projects+employees"}
+                },
+                # ─────────────────────────────────────────────────────────────────
+
                 # المشاريع (Projects)
                 {
                     "pattern": r"(كم|عدد|شن|شنو|شنهو|how many|count).*(المشاريع|مشاريع|projects?)",
@@ -415,10 +450,28 @@ class IntentEngine:
                     "entities": {"target": "employees", "query_type": "list_names"}
                 },
                 {
-                    "pattern": r"(أعطني|اعطني|أعطيني|وريني|show|list).*(الموظفين|employees?)",
+                    "pattern": r"(أعطني|اعطني|أعطيني|اعطيني|وريني|show|list).*(الموظفين|موظفين|employees?)",
                     "confidence": 0.96,
                     "tools": ["get_all_employees"],
                     "entities": {"target": "employees", "query_type": "list"}
+                },
+                {
+                    "pattern": r"(نبذة|ملخص|معلومات|احصائيات|إحصائيات|تقرير).*(الموظفين|موظفين|employees?)",
+                    "confidence": 0.96,
+                    "tools": ["get_all_employees"],
+                    "entities": {"target": "employees", "query_type": "overview"}
+                },
+                {
+                    "pattern": r"(الموظفين|موظفين|employees?).*(نبذة|ملخص|معلومات|احصائيات|تقرير)",
+                    "confidence": 0.95,
+                    "tools": ["get_all_employees"],
+                    "entities": {"target": "employees", "query_type": "overview"}
+                },
+                {
+                    "pattern": r"ما.*(الموظفين|موظفين|employees?)|(الموظفين|موظفين|employees?).*ما",
+                    "confidence": 0.93,
+                    "tools": ["get_all_employees"],
+                    "entities": {"target": "employees", "query_type": "overview"}
                 },
                 {
                     "pattern": r"(قائمة|list).*(موظفين|موظف|employees?).*(رواتب|salary|salaries)",
@@ -753,6 +806,31 @@ class IntentEngine:
                     "tools": ["digital_twin_health", "early_warning"],
                     "entities": {"operation": "predict_failure"}
                 },
+                # Phase 13B: Arabic direct patterns
+                {
+                    "pattern": r"(أعطني|اعرض|أريد|جلب|عرض).*(توأم|twin)",
+                    "confidence": 0.95,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "twin_status"}
+                },
+                {
+                    "pattern": r"(أصول|منشآت).*(متدهورة|تالفة|حرجة|ضعيفة)",
+                    "confidence": 0.96,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "health_check", "target": "degraded_assets"}
+                },
+                {
+                    "pattern": r"(هل.{0,3}توجد|هل.{0,3}هناك).*(أصول|منشآت).*(متدهورة|تالفة|خطرة|حرجة)",
+                    "confidence": 0.95,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "health_check", "target": "degraded_check"}
+                },
+                {
+                    "pattern": r"(حالة|مستوى).*(البنية|الأصول|الشبكة|البنية التحتية)",
+                    "confidence": 0.96,
+                    "tools": ["digital_twin_health"],
+                    "entities": {"operation": "health_check", "target": "infrastructure"}
+                },
             ],
             
             # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -788,6 +866,55 @@ class IntentEngine:
                     "confidence": 0.94,
                     "tools": ["risk_assessment"],
                     "entities": {"operation": "risk_assessment"}
+                },
+                # Phase 13B: Arabic direct patterns
+                {
+                    "pattern": r"(قائمة|أعطني|اعرض|أريد|جلب).*(تنبيهات|تحذيرات|إنذارات|alerts?|warnings?)",
+                    "confidence": 0.97,
+                    "tools": ["early_warning"],
+                    "entities": {"operation": "early_warning"}
+                },
+                {
+                    "pattern": r"(مستوى|درجة).*(الخطر|الخطورة|التحذير)",
+                    "confidence": 0.97,
+                    "tools": ["early_warning"],
+                    "entities": {"operation": "risk_level_check"}
+                },
+                {
+                    "pattern": r"(تنبيهات?|تحذيرات?|إنذارات?|مخاطر|مشاكل).*(نشطة|حالية|قائمة|active|current)",
+                    "confidence": 0.96,
+                    "tools": ["early_warning"],
+                    "entities": {"operation": "active_alerts"}
+                },
+            ],
+
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # PHASE SAT-1: SATELLITE CORRIDOR INTELLIGENCE
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            "satellite": [
+                {
+                    "pattern": r"(قمر|فضائ|satellite|sentinel).*(ممر|مسار|تغيير|تحليل|corridor|change)",
+                    "confidence": 0.97,
+                    "tools": ["satellite_corridor"],
+                    "entities": {"operation": "corridor_analysis"}
+                },
+                {
+                    "pattern": r"(تحليل|كشف|detect).*(تغيير|تغير|change).*(ممر|مسار|منطقة|corridor|area)",
+                    "confidence": 0.96,
+                    "tools": ["satellite_corridor"],
+                    "entities": {"operation": "corridor_change_detection"}
+                },
+                {
+                    "pattern": r"(تاريخي|مقارنة|comparison|historical).*(صور|images?|satellite|قمر)",
+                    "confidence": 0.95,
+                    "tools": ["satellite_corridor"],
+                    "entities": {"operation": "historical_comparison"}
+                },
+                {
+                    "pattern": r"(satellite corridor|corridor analysis|تغيير فضائي|ممر قمر اصطناعي)",
+                    "confidence": 0.98,
+                    "tools": ["satellite_corridor"],
+                    "entities": {"operation": "corridor_analysis"}
                 },
             ],
         }
@@ -842,22 +969,25 @@ class IntentEngine:
                 )
                 return self._apply_context_hint(intent, context_hint)
 
-        # ── STAGE 1: Fast pattern matching ────────────────────────────
+        # ── STAGE 1: Fast pattern matching — best-confidence wins ──────
+        best_match_intent = None
+        best_match_conf   = 0.0
         for intent_type_str, patterns in self.patterns.items():
             for pattern_info in patterns:
                 match = re.search(pattern_info["pattern"], question_lower, re.IGNORECASE)
-                if match:
-                    logger.info(f"✅ [PATTERN] Matched: {intent_type_str} (conf: {pattern_info['confidence']})")
+                if match and pattern_info["confidence"] > best_match_conf:
+                    best_match_conf = pattern_info["confidence"]
                     entities_with_q = {**pattern_info["entities"], "question": question}
-                    intent = Intent(
+                    best_match_intent = Intent(
                         intent_type=IntentType(intent_type_str),
                         confidence=pattern_info["confidence"],
                         entities=entities_with_q,
                         suggested_tools=pattern_info["tools"],
                         metadata={"match": match.group(0), "method": "pattern"},
                     )
-                    # Phase 3: enrich with context where applicable
-                    return self._apply_context_hint(intent, context_hint)
+        if best_match_intent is not None:
+            logger.info(f"✅ [PATTERN] Best match: {best_match_intent.intent_type.value} (conf: {best_match_conf})")
+            return self._apply_context_hint(best_match_intent, context_hint)
 
         # ── STAGE 2: Keyword extraction ───────────────────────────────
         intent = self._extract_from_keywords(question_lower)
@@ -927,7 +1057,11 @@ class IntentEngine:
         query_keywords = [
             "كم", "عدد", "شن", "شنو", "شنهو",  # عربي ليبي
             "ما هي", "اعرض", "وريني", "أرني",  # عربي فصيح
-            "how many", "count", "list", "show"  # إنجليزي
+            "how many", "count", "list", "show",  # إنجليزي
+            # ─── إضافة: صيغ طلب المعلومات والنبذة ───
+            "أعطني", "اعطني", "أعطيني", "اعطيني",  # صيغ الإعطاء (مع/بدون همزة)
+            "نبذة", "ملخص", "معلومات", "احصائيات", "إحصائيات",  # طلب ملخص
+            "تقرير", "بيانات", "ورني", "أظهر", "اظهر",  # طلب عرض
         ]
         
         has_query_keyword = any(kw in question for kw in query_keywords)
@@ -936,17 +1070,58 @@ class IntentEngine:
             entities = {}
             tools = []
             confidence = 0.85  # ثقة معقولة
-            
+
+            # ─── استعلام متعدد الوحدات: اكتشاف أكثر من نوع بيانات في نفس السؤال ───
+            _entity_hits = {
+                "projects":  any(w in question for w in ["مشاريع", "مشروع", "projects"]),
+                "employees": any(w in question for w in ["موظفين", "موظف", "employee"]),
+                "assets":    any(w in question for w in ["أصول", "أصل", "asset", "معدات"]),
+                "work_orders": any(w in question for w in ["اوامر", "أوامر", "صيانة", "work_order"]),
+                "budget":    any(w in question for w in ["ميزانية", "مصروفات", "budget", "مالية"]),
+            }
+            _active_entities = [k for k, v in _entity_hits.items() if v]
+            if len(_active_entities) >= 2:
+                # multi-entity: map each entity to its tool
+                _entity_tool_map = {
+                    "projects":    "get_all_projects",
+                    "employees":   "get_all_employees",
+                    "assets":      "query_assets",
+                    "work_orders": "system_stats",    # fallback: no dedicated WO list tool yet
+                    "budget":      "system_stats",
+                }
+                tools = list(dict.fromkeys(
+                    _entity_tool_map[e] for e in _active_entities
+                    if e in _entity_tool_map
+                ))
+                entities["target"] = "multi:" + "+".join(_active_entities)
+                confidence = 0.88
+                logger.info(f"🔀 [INTENT] Multi-entity query detected: {_active_entities} → tools={tools}")
+                return Intent(
+                    intent_type=IntentType.QUERY,
+                    confidence=confidence,
+                    suggested_tools=tools,
+                    entities=entities,
+                    metadata={"method": "multi_entity_keyword"},
+                )
+            # ─── نهاية كتلة multi-entity ───
+
             # المشاريع (Projects) — only plural "مشاريع" to avoid matching "في المشروع" as context
             if any(word in question for word in ["مشاريع", "projects"]):
-                tools.append("query_projects")
-                entities["target"] = "projects"
-                confidence = 0.90
-                
+                # صيغ الإحصاء → query_projects (count) ؛ صيغ العرض/النبذة → get_all_projects (list)
+                if any(w in question for w in ["كم", "عدد", "count", "how many"]):
+                    tools.append("query_projects")
+                    entities["target"] = "projects"
+                    entities["query_type"] = "count"
+                    confidence = 0.92
+                else:
+                    tools.append("get_all_projects")
+                    entities["target"] = "projects"
+                    confidence = 0.92
+
                 # نشطة (Active)
                 if any(word in question for word in ["نشط", "نشطة", "فعال", "فعالة", "active"]):
                     entities["status"] = "active"
-                    confidence = 0.92
+                    confidence = 0.93
             
             # المستشفيات - أعلى أولوية قبل الأصول العامة (Hospitals - higher priority)
             elif any(word in question for word in ["مستشفى", "مستشفيات", "hospital", "hospitals",

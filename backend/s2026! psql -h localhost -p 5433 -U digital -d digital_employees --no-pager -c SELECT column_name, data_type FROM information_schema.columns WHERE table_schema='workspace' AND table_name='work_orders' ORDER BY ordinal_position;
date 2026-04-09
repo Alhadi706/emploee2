@@ -1,0 +1,32 @@
+    column_name    |          data_type          
+-------------------+-----------------------------
+ id                | integer
+ work_order_number | character varying
+ asset_id          | character varying
+ asset_name        | character varying
+ title             | character varying
+ title_ar          | character varying
+ description       | text
+ work_type         | character varying
+ priority          | character varying
+ status            | character varying
+ scheduled_date    | date
+ scheduled_time    | time without time zone
+ start_date        | timestamp without time zone
+ completion_date   | timestamp without time zone
+ estimated_hours   | numeric
+ actual_hours      | numeric
+ assigned_to       | integer
+ assigned_team     | character varying
+ estimated_cost    | numeric
+ actual_cost       | numeric
+ expense_id        | integer
+ notes             | text
+ resolution_notes  | text
+ attachments       | jsonb
+ created_at        | timestamp without time zone
+ created_by        | character varying
+ updated_at        | timestamp without time zone
+ completed_by      | character varying
+(28 rows)
+

@@ -9,6 +9,9 @@ import requests
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 class CopernicusDataSpaceClient:
     """
@@ -65,7 +68,55 @@ class CopernicusDataSpaceClient:
             return self.authenticate()
         
         return True
-    
+
+    def check_connectivity(self) -> Dict:
+        """
+        Phase S0: اختبار الاتصال بـ Copernicus Data Space قبل أي عملية.
+        يتحقق من إمكانية الوصول للشبكة وصلاحية الـ STAC endpoint.
+        Returns:
+            dict: {reachable: bool, auth_ok: bool, stac_ok: bool, error: str|None}
+        """
+        result = {"reachable": False, "auth_ok": False, "stac_ok": False, "error": None}
+        try:
+            # خطوة 1: هل يمكن الوصول للخادم؟
+            r = requests.get(self.stac_url, timeout=10)
+            result["reachable"] = True
+        except requests.exceptions.ConnectionError as e:
+            result["error"] = f"Network unreachable: {e}"
+            return result
+        except requests.exceptions.Timeout:
+            result["error"] = "Connection timed out"
+            return result
+        except Exception as e:
+            result["error"] = str(e)
+            return result
+
+        # خطوة 2: المصادقة
+        try:
+            auth_ok = self.authenticate()
+            result["auth_ok"] = auth_ok
+            if not auth_ok:
+                result["error"] = "Authentication failed — check COPERNICUS_USERNAME / COPERNICUS_PASSWORD"
+        except Exception as e:
+            result["error"] = f"Auth error: {e}"
+            return result
+
+        # خطوة 3: هل يستجيب STAC search؟
+        try:
+            probe = requests.post(
+                f"{self.stac_url}/search",
+                json={"collections": ["sentinel-2-l2a"], "limit": 1},
+                headers={"Content-Type": "application/json"},
+                timeout=15,
+            )
+            result["stac_ok"] = probe.status_code == 200
+            if probe.status_code != 200:
+                result["error"] = f"STAC search probe returned HTTP {probe.status_code}"
+        except Exception as e:
+            result["error"] = f"STAC probe error: {e}"
+
+        return result
+
     def search_sentinel2(
         self,
         bbox: Tuple[float, float, float, float],
@@ -76,24 +127,27 @@ class CopernicusDataSpaceClient:
     ) -> List[Dict]:
         """
         البحث عن صور Sentinel-2 باستخدام STAC
-        
+
         Args:
             bbox: (min_lon, min_lat, max_lon, max_lat)
             start_date: "YYYY-MM-DD"
             end_date: "YYYY-MM-DD"
             max_cloud_cover: نسبة السحب القصوى (0-100)
             limit: عدد النتائج الأقصى
-            
+
         Returns:
             قائمة بالصور المتاحة
         """
         try:
-            # STAC search endpoint
             search_url = f"{self.stac_url}/search"
-            
-            # تجهيز الاستعلام
-            query = {
-                "collections": ["sentinel-2-l2a"],  # ✅ اسم collection الصحيح
+
+            # يُضاف Bearer token إن كان متوفراً (CDSE قد يتطلبه)
+            headers: Dict = {"Content-Type": "application/json"}
+            if self._ensure_authenticated() and self.access_token:
+                headers["Authorization"] = f"Bearer {self.access_token}"
+
+            query: Dict = {
+                "collections": ["sentinel-2-l2a"],
                 "bbox": list(bbox),
                 "datetime": f"{start_date}T00:00:00Z/{end_date}T23:59:59Z",
                 "limit": limit,
@@ -101,30 +155,30 @@ class CopernicusDataSpaceClient:
                     "eo:cloud_cover": {
                         "lte": max_cloud_cover
                     }
-                }
+                },
             }
-            
-            headers = {"Content-Type": "application/json"}
-            
+
             response = requests.post(
                 search_url,
                 json=query,
                 headers=headers,
-                timeout=30
+                timeout=30,
             )
-            
+
             if response.status_code == 200:
-                result = response.json()
-                features = result.get("features", [])
+                features = response.json().get("features", [])
+                logger.info(f"STAC Sentinel-2 search: {len(features)} scenes found")
                 return features
             else:
-                print(f"   ❌ فشل البحث: {response.status_code}")
-                print(f"   الرد: {response.text[:300]}")
+                logger.warning(
+                    f"STAC search HTTP {response.status_code}: {response.text[:300]}"
+                )
                 return []
-                
+
         except Exception as e:
-            print(f"   ❌ خطأ في البحث: {e}")
+            logger.error(f"search_sentinel2 error: {e}")
             return []
+
     
     def search_stac(
         self,

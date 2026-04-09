@@ -2,18 +2,18 @@
 Response Synthesizer - محرك تخليق الاستجابات
 =============================================
 
-CRITICAL: LLM-ONLY Response Generation
-NO TEMPLATES. NO FALLBACKS. ONLY LLM.
+Phase 14D — Controlled LLM Formatting
 
-Transforms raw tool outputs into intelligent, natural language responses
-using ONLY LLM reasoning.
+LLM دوره: صياغة لغوية فقط لملخص هيكلي مُعدّ مسبقاً.
+LLM لا يرى البيانات الخام. LLM لا يستنتج أرقاماً.
 
-Features:
-    - 100% LLM-powered response generation
-    - Context-aware synthesis
-    - Map action detection
-    - Error explanation via LLM
-    - Real data integration
+التدفق الصحيح:
+  tool_data (raw DB rows)
+    → _build_structured_summary()   ← حتمي — لا LLM
+    → _generate_with_llm(summary)   ← LLM يُعيد الصياغة باللغة العربية فقط
+    → response
+
+اللُّغة فقط — القرارات لا.
 """
 
 import logging
@@ -41,25 +41,17 @@ class DecimalEncoder(json.JSONEncoder):
 
 class ResponseSynthesizer:
     """
-    محرك تخليق الاستجابات الذكية - LLM ONLY
-    
-    STRICT: All responses MUST go through LLM.
-    NO template fallbacks allowed.
+    محرك تخليق الاستجابات — Phase 14D
+
+    القانون: LLM يُصيغ ملخصاً هيكلياً حتمياً فقط.
+    اللُّغة فقط. القرارات لا. الأرقام لا تُستنتج.
     """
-    
+
     def __init__(self, llm_router=None):
-        """
-        Initialize Response Synthesizer
-        
-        Args:
-            llm_router: LLM router for generating responses (REQUIRED)
-        """
         if not llm_router:
-            logger.error("❌ [SYNTHESIZER] CRITICAL: LLM router is REQUIRED!")
-            raise ValueError("Response Synthesizer requires LLM router - no templates allowed")
-        
+            logger.warning("⚠️ [SYNTHESIZER] No LLM router — text formatting will use structured fallback")
         self.llm_router = llm_router
-        logger.info("🎨 Response Synthesizer initialized - LLM-ONLY mode")
+        logger.info("🎨 Response Synthesizer initialized — Phase 14D (controlled LLM formatting)")
     
     async def synthesize(
         self,
@@ -86,14 +78,25 @@ class ResponseSynthesizer:
             # ── PHASE 1A: GROUNDED CONTRACT CHECK ──────────────────────────────
             # If tool returned no_data=True or grounded=False, return immediately
             # without calling LLM for facts. LLM is only used for polite guidance.
+            # S9.1 exception: if broker_context is present and has real data,
+            # allow the request through to the phrasing path.
             _data = tool_data.get("data", {})
             _grounded = tool_data.get("grounded", True)  # default True for legacy results
             _no_data = _data.get("no_data", False)
+            _has_broker = bool(
+                (_data.get("broker_context"))        # via tool_data.data (post-propagation)
+                or (context.get("broker_context"))   # via norm.context (primary S9.1 path)
+            )
             
-            if _no_data or _grounded is False:
+            if (_no_data or _grounded is False) and not _has_broker:
                 # Phase 13F: no-data still passes through LLM with a controlled prompt
                 logger.info(f"🔒 [SYNTHESIZER] Grounded=False — routing through LLM (no-data path)")
                 return await self._synthesize_no_data(user_query=user_query, context=context)
+            elif (_no_data or _grounded is False) and _has_broker:
+                # S9.1: broker context available — allow phrasing path but note no primary data
+                logger.info(f"🛰️ [SYNTHESIZER] Grounded=False but broker context present — using broker path")
+                if isinstance(_data, dict):
+                    _data["no_data"] = False   # allow structured summary to render
             # ── END GROUNDED CHECK ──────────────────────────────────────────────
 
             # Check if tool execution was successful
@@ -113,12 +116,25 @@ class ResponseSynthesizer:
                 # Check nested keys (e.g., spatial_result, twin_result, risk_result)
                 _nested = next((v for v in _d.values() if isinstance(v, dict) and v.get("map_action")), None)
                 is_spatial = _nested is not None
-            
-            # Generate natural language response using LLM
-            logger.info(f"🧠 [SYNTHESIZER] Sending to LLM for natural response generation")
+
+            # ── Phase 14D: بناء الملخص الهيكلي قبل LLM ────────────────────
+            # LLM لا يرى البيانات الخام — يرى الملخص فقط
+            structured_summary = self._build_structured_summary(
+                tool_data=tool_data,
+                user_query=user_query,
+            )
+            logger.info(
+                f"📋 [SYNTHESIZER] Structured summary built: "
+                f"{structured_summary.get('rows_count',0)} rows, "
+                f"source={structured_summary.get('source')}"
+            )
+            # ── END Phase 14D ───────────────────────────────────────────────
+
+            # Generate natural language response using LLM (summary only)
+            logger.info(f"🧠 [SYNTHESIZER] Sending structured summary to LLM for phrasing")
             response_text = await self._generate_with_llm(
                 user_query=user_query,
-                tool_data=tool_data,
+                structured_summary=structured_summary,
                 context=context
             )
             
@@ -134,13 +150,16 @@ class ResponseSynthesizer:
                 "success": True,
                 "answer": response_text,
                 "confidence": 0.95,
-                "source": "llm",
+                "source": "db_grounded",
                 "map_actions": map_actions,
+                "rows_count": structured_summary.get("rows_count", 0),
                 "metadata": {
                     "synthesized": True,
                     "spatial": is_spatial,
                     "llm_used": True,
-                    "template_used": False  # Always False
+                    "llm_role": "phrasing_only",       # Phase 14D
+                    "raw_data_sent_to_llm": False,     # Phase 14D
+                    "structured_summary_used": True,   # Phase 14D
                 }
             }
             
@@ -181,31 +200,141 @@ class ResponseSynthesizer:
         query_lower = query.lower()
         return any(keyword in query_lower for keyword in spatial_keywords)
     
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # Phase 14D — Structured Summary Builder (DETERMINISTIC, NO LLM)
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    def _build_structured_summary(
+        self,
+        tool_data: Dict[str, Any],
+        user_query: str,
+    ) -> Dict[str, Any]:
+        """
+        Phase 14D — يبني ملخصاً هيكلياً حتمياً من نتائج التنفيذ.
+        لا يستدعي LLM. لا يستنتج. يعكس فقط ما في البيانات.
+
+        Output keys:
+          rows_count  — العدد الفعلي للصفوف
+          total       — الإجمالي (إن وُجد)
+          source      — مصدر البيانات
+          target      — projects / assets / employees / ...
+          items       — أول 20 عنصر كـ list (للعرض)
+          stats       — إحصائيات مشتقة مباشرة (count، status_counts ...)
+          no_data     — True إذا لم تُعد صفوف
+        """
+        data = tool_data.get("data", {}) or {}
+        success = tool_data.get("success", True)
+        source = tool_data.get("method") or tool_data.get("source") or "db"
+
+        # ── كشف الحاوية الرئيسية ──────────────────────────────────────
+        # قد تكون البيانات في data["data"] أو data["projects"] أو data["employees"]
+        _LIST_KEYS = ("data", "projects", "employees", "assets", "features",
+                      "records", "rows", "results")
+        items: list = []
+        target = "unknown"
+
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            for k in _LIST_KEYS:
+                if isinstance(data.get(k), list):
+                    items = data[k]
+                    target = k
+                    break
+            # multi-entity result (result_0, result_1, ...)
+            _multi_keys = [k for k in data if k.startswith("result_")]
+            if _multi_keys and not items:
+                merged: list = []
+                for mk in sorted(_multi_keys):
+                    sub = data[mk]
+                    if isinstance(sub, dict):
+                        sub_items = sub.get("data") or sub.get("projects") or sub.get("employees") or []
+                        if isinstance(sub_items, list):
+                            merged.extend(sub_items)
+                items = merged
+                target = "multi"
+
+        rows_count = len(items)
+        total = (
+            tool_data.get("total")
+            or (data.get("total") if isinstance(data, dict) else None)
+            or (data.get("count") if isinstance(data, dict) else None)
+            or rows_count
+        )
+
+        # ── إحصائيات مشتقة (بدون LLM) ───────────────────────────────
+        stats: Dict[str, Any] = {}
+        if items and isinstance(items[0], dict):
+            # عد حسب الحالة
+            if "status" in items[0]:
+                status_counts: Dict[str, int] = {}
+                for row in items:
+                    s = str(row.get("status", "Unknown"))
+                    status_counts[s] = status_counts.get(s, 0) + 1
+                stats["status_counts"] = status_counts
+            # أول 5 أسماء / عناوين
+            name_key = next((k for k in ("name", "project_name", "full_name", "title") if k in items[0]), None)
+            if name_key:
+                stats["sample_names"] = [str(r.get(name_key, "")) for r in items[:5]]
+
+        # S9.1: extract broker_context so the phrasing prompt can cite it
+        broker_context = (
+            data.get("broker_context")                                   # injected by broker_merge
+            or (tool_data.get("context") or {}).get("broker_context")   # fallback
+        )
+
+        return {
+            "rows_count":     rows_count,
+            "total":          total,
+            "target":         target,
+            "source":         source,
+            "items":          items[:20],   # أقصى 20 عنصر للـ prompt
+            "stats":          stats,
+            "no_data":        rows_count == 0 or not success,
+            "broker_context": broker_context,  # S9.1 — None if no broker enrichment
+        }
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
     async def _generate_with_llm(
         self,
         user_query: str,
-        tool_data: Dict[str, Any],
-        context: Dict[str, Any]
+        context: Dict[str, Any],
+        structured_summary: Optional[Dict[str, Any]] = None,
+        # الحقل القديم — محجوب عن المسار الجديد
+        tool_data: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
-        Generate natural response using LLM - THE ONLY WAY
-        
-        CRITICAL: This is the only response generation method.
-        No templates. No fallbacks. Only LLM.
+        Phase 14D — LLM للصياغة فقط.
+
+        يستقبل ملخصاً هيكلياً حتمياً ويُعيد جملاً عربية.
+        لا يرى البيانات الخام. لا يستنتج أرقاماً.
         """
         
-        # Build enhanced prompt with REAL data
-        prompt = self._build_llm_prompt(
-            user_query=user_query,
-            tool_data=tool_data,
-            context=context
-        )
+        # ── Phase 14D: build prompt from structured_summary only ──────
+        if structured_summary is not None:
+            prompt = self._build_phrasing_prompt(
+                user_query=user_query,
+                structured_summary=structured_summary,
+                context=context,
+            )
+        elif tool_data is not None:
+            # مسار قديم fallback (للمسارات التي لا تمر بـ synthesize الرئيسية)
+            prompt = self._build_llm_prompt(
+                user_query=user_query,
+                tool_data=tool_data,
+                context=context,
+            )
+        else:
+            prompt = f"أجب عن السؤال التالي بجملة مختصرة:\n{user_query}\nالرد:"
         
         logger.info(f"🧠 [SYNTHESIZER] Sending to LLM (prompt length: {len(prompt)} chars)")
         
         # Determine max_tokens and temperature based on response type
         # Phase 13E: lower temperature for concise factual answers
-        max_tokens = 2000 if context.get("detailed_response", False) else 300
+        # S9.1: broker-enriched answers need more tokens for metric list + caveats
+        _has_broker = bool(structured_summary and structured_summary.get("broker_context")) or bool(context.get("broker_context"))
+        max_tokens = 2000 if context.get("detailed_response", False) else (900 if _has_broker else 600)
         temperature = 0.8 if context.get("detailed_response", False) else 0.3
         
         # Call LLM with proper TaskType enum
@@ -224,7 +353,220 @@ class ResponseSynthesizer:
         logger.info(f"✅ [SYNTHESIZER] LLM response generated ({len(response)} chars)")
         
         return response
-    
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # Phase 14D — Phrasing Prompt (structured_summary → Arabic sentence)
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    def _build_phrasing_prompt(
+        self,
+        user_query: str,
+        structured_summary: Dict[str, Any],
+        context: Dict[str, Any],
+    ) -> str:
+        """
+        Phase 14D — يبني prompt آمناً للـ LLM.
+        LLM يرى فقط الملخص الهيكلي (أرقام وأسماء جاهزة).
+        LLM لا يرى البيانات الخام ولا JSON الكامل.
+
+        القانون:
+          - كل رقم في الرد يجب أن يُطابق rows_count أو total أو stats.
+          - ممنوع على LLM اختراع أرقام أو إضافة معلومات.
+        """
+        rows_count = structured_summary.get("rows_count", 0)
+        total      = structured_summary.get("total", rows_count)
+        target     = structured_summary.get("target", "")
+        stats      = structured_summary.get("stats", {})
+        items      = structured_summary.get("items", [])
+        no_data    = structured_summary.get("no_data", False)
+        # S9.1: broker_ctx from structured_summary (tool_data path) OR context (norm.context path)
+        broker_ctx = (
+            structured_summary.get("broker_context")
+            or context.get("broker_context")
+        )
+
+        # إذا لا توجد بيانات أولية ولا سياق وسيط → prompt مختصر جداً
+        if (no_data or rows_count == 0) and not broker_ctx:
+            return (
+                f"السؤال: {user_query}\n\n"
+                "النتيجة: لا توجد بيانات في قاعدة البيانات لهذا الاستعلام.\n\n"
+                "اكتب جملة عربية واحدة مختصرة تُبلِّغ المستخدم بعدم وجود بيانات. "
+                "لا تضف معلومات إضافية.\nالرد:"
+            )
+        # S9.1: broker context present even with no primary data — mark for broker-only block
+        _broker_only = (no_data or rows_count == 0) and bool(broker_ctx)
+
+        # بناء ملخص نصي محدد (الأرقام جاهزة — LLM يُعيد الصياغة فقط)
+        summary_lines = []
+        if _broker_only:
+            summary_lines.append("ملاحظة: لا توجد بيانات أولية في قاعدة البيانات لهذا الاستعلام.")
+            summary_lines.append("الإجابة تعتمد حصراً على سياق وسيط الزمان والمكان أدناه.")
+        else:
+            summary_lines.append(f"العدد المُعاد: {rows_count} سجل")
+            if total and total != rows_count:
+                summary_lines.append(f"الإجمالي في قاعدة البيانات: {total}")
+            if target and target not in ("unknown", "multi"):
+                summary_lines.append(f"نوع البيانات: {target}")
+
+        if stats.get("status_counts"):
+            sc_lines = ", ".join(
+                f"{k}: {v}" for k, v in stats["status_counts"].items()
+            )
+            summary_lines.append(f"التوزيع حسب الحالة: {sc_lines}")
+
+        if stats.get("sample_names"):
+            names_str = "، ".join(stats["sample_names"])
+            summary_lines.append(f"أمثلة (أول {len(stats['sample_names'])}): {names_str}")
+
+        # workspace context إن وجد
+        workspace_line = ""
+        wc = context.get("workspace_context")
+        if wc:
+            workspace_line = f"\nسياق مساحة العمل: {wc}"
+
+        summary_text = "\n".join(summary_lines)
+
+        # ── S9.1: Broker context block ────────────────────────────────────────
+        broker_section = ""
+        if broker_ctx and isinstance(broker_ctx, dict):
+            _scene   = broker_ctx.get("scene_uid") or "—"
+            _date    = broker_ctx.get("scene_date") or "—"
+            _tmatch  = broker_ctx.get("temporal_match_ar") or broker_ctx.get("temporal_match") or "—"
+            _tqual   = broker_ctx.get("temporal_quality_ar") or "—"
+            _conf    = broker_ctx.get("confidence_ar") or broker_ctx.get("confidence") or "—"
+            _dtype   = broker_ctx.get("data_type") or "—"
+            _domain  = broker_ctx.get("domain") or "—"
+            _real    = broker_ctx.get("data_is_real")
+            _real_ar = "حقيقية (رصد فعلي)" if _real else ("محاكاة" if _real is False else "غير محدد")
+            _limits  = broker_ctx.get("limitations") or []
+
+            broker_lines = [
+                f"\n━━━ سياق وسيط الزمان والمكان (S9.1) ━━━",
+                f"المجال المعني: {_domain}",
+                f"مشهد الأقمار الصناعية: {_scene} ({_date})",
+                f"جودة البيانات الزمنية: {_tqual} — {_tmatch}",
+                f"نوع البيانات: {_real_ar}",
+                f"موثوقية الإجمالية: {_conf} ({_dtype})",
+            ]
+
+            # render each group's metrics
+            _groups = broker_ctx.get("context_groups") or []
+            for grp in (_groups if isinstance(_groups, list) else []):
+                glabel = grp.get("group_label_ar") or grp.get("group_label") or grp.get("group_id", "")
+                broker_lines.append(f"\n  [{glabel}]")
+                for m in (grp.get("metrics") or []):
+                    src_ar = {
+                        "observed":    "مُقاس",
+                        "estimated":   "مُقدَّر",
+                        "interpreted": "مُفسَّر",
+                        "inferred":    "مُستنتَج",
+                        "recommended": "موصى به",
+                        "unavailable": "غير متوفر",
+                    }.get(m.get("source_type", ""), m.get("source_type", ""))
+                    unit = m.get("unit") or ""
+                    val  = m.get("value")
+                    if val is not None:
+                        broker_lines.append(f"  • {m.get('label','')}: {val}{unit} [{src_ar}]")
+
+            # limitations
+            if _limits:
+                broker_lines.append("تحفظات:")
+                for lim in _limits[:4]:
+                    broker_lines.append(f"  ⚠ {lim}")
+
+            # recommendations
+            _recs = broker_ctx.get("recommendations") or []
+            if _recs:
+                broker_lines.append("توصيات البيانات:")
+                for rec in _recs[:3]:
+                    txt = rec.get("text") if isinstance(rec, dict) else str(rec)
+                    if txt:
+                        broker_lines.append(f"  → {txt}")
+
+            broker_section = "\n".join(broker_lines)
+        # ── END S9.1 broker section ───────────────────────────────────────────
+
+        # ── S10: Quantified Intelligence + Department Handoff section ─────────
+        s10_section = ""
+        _handoff = (
+            context.get("department_handoff")
+            or structured_summary.get("department_handoff")
+            or (context.get("data") or {}).get("department_handoff")
+        )
+        _deficit = (
+            context.get("deficit_estimate")
+            or structured_summary.get("deficit_estimate")
+        )
+        _qi = (
+            context.get("quantified_intelligence")
+            or structured_summary.get("quantified_intelligence")
+        )
+
+        if _handoff and isinstance(_handoff, dict):
+            s10_lines = ["\n━━━ العقد الوظيفي المُخصَّص (S10) ━━━"]
+            dept = _handoff.get("department") or "—"
+            summary_ar = _handoff.get("human_summary") or ""
+            s10_lines.append(f"الجهة المستهدفة: {dept}")
+            if summary_ar:
+                s10_lines.append(f"الملخص: {summary_ar}")
+            # Top-3 machine_usable key-values
+            mu = _handoff.get("machine_usable") or {}
+            kv_lines = []
+            for k, v in list(mu.items())[:8]:
+                if v is not None and k not in ("scene_uid",):
+                    kv_lines.append(f"  • {k}: {v}")
+            if kv_lines:
+                s10_lines.append("بيانات مرجعية:")
+                s10_lines.extend(kv_lines)
+            s10_section = "\n".join(s10_lines)
+        elif _deficit and isinstance(_deficit, dict):
+            # fallback: no handoff but deficit estimate available
+            s10_lines = ["\n━━━ تقدير الاحتياجات (S10) ━━━"]
+            deficits = _deficit.get("deficits") or []
+            for d in deficits[:3]:
+                label = d.get("label_ar") or d.get("label") or "—"
+                tier  = d.get("need_tier") or "—"
+                s10_lines.append(f"  • {label}: {tier}")
+            cannot = _deficit.get("cannot_estimate") or []
+            if cannot:
+                names = [c.get("label_ar") or "" for c in cannot[:3] if c]
+                s10_lines.append(f"  غير قابل للحساب: {', '.join(n for n in names if n)}")
+            s10_section = "\n".join(s10_lines)
+        # ── END S10 section ───────────────────────────────────────────────────
+
+        _broker_rules = (
+            "\n✅ استخدم بيانات وسيط الزمان والمكان لإثراء الإجابة.\n"
+            "✅ لكل قيمة: اذكر المصدر بين قوسين (مُقاس / مُقدَّر / مُستنتَج / غير متوفر).\n"
+            "✅ نبّه إلى التحفظات إذا كانت الموثوقية منخفضة أو البيانات محاكاة.\n"
+            if broker_ctx else ""
+        )
+
+        _s10_rules = (
+            "\n✅ إذا وُجد عقد وظيفي: ابدأ بالملخص التنفيذي ثم أهم 3 محاور.\n"
+            "✅ اذكر مستوى الاحتياج (عاجلة/مرتفعة/متوسطة) لكل بند.\n"
+            "✅ لا تتجاوز 4 جمل في الإجابة المُنجزة.\n"
+            if (_handoff or _deficit) else ""
+        )
+
+        prompt = (
+            f"أنت الراصد — عقل رقمي يُبلِّغ المسؤولين بالحقائق.\n\n"
+            f"سؤال المستخدم: {user_query}{workspace_line}\n\n"
+            f"الملخص الحتمي (الأرقام مؤكدة — لا تغيّرها):\n"
+            f"{summary_text}"
+            f"{broker_section}"
+            f"{s10_section}\n\n"
+            f"قواعد صارمة:\n"
+            f"❌ ممنوع: اختراع أرقام أو تقديرات.\n"
+            f"❌ ممنوع: إضافة معلومات غير موجودة في الملخص.\n"
+            f"✅ ابدأ بالرقم الرئيسي مباشرة.\n"
+            f"✅ جملة أو جملتان بالعربية.\n"
+            f"✅ إذا طُلبت قائمة: اذكر الأسماء الواردة في الأمثلة فقط.\n"
+            f"{_broker_rules}"
+            f"{_s10_rules}\n"
+            f"الرد:"
+        )
+        return prompt
+
     def _build_llm_prompt(
         self,
         user_query: str,
@@ -238,7 +580,26 @@ class ResponseSynthesizer:
         """
         
         data = tool_data.get("data", {})
-        data_json = json.dumps(data, ensure_ascii=False, indent=2, cls=DecimalEncoder)
+
+        # For multi-entity results, build a compact summary instead of full JSON
+        # to avoid token overflow and LLM stopping after the first entity
+        _data_keys = list(data.keys()) if isinstance(data, dict) else []
+        _is_multi = len(_data_keys) >= 2 and all(k.startswith("result_") for k in _data_keys)
+        if _is_multi:
+            compact = {}
+            for k, v in data.items():
+                if isinstance(v, dict):
+                    # Keep count + first 5 items compactly
+                    items = v.get("data") or v.get("projects") or v.get("employees") or []
+                    compact[k] = {
+                        "count": v.get("count") or v.get("total") or len(items),
+                        "items": items[:5] if isinstance(items, list) else items,
+                    }
+                else:
+                    compact[k] = v
+            data_json = json.dumps(compact, ensure_ascii=False, indent=2, cls=DecimalEncoder)
+        else:
+            data_json = json.dumps(data, ensure_ascii=False, indent=2, cls=DecimalEncoder)
         
         # Add conversation context if available
         conversation_summary = ""
@@ -300,18 +661,48 @@ MAXIMUM LENGTH: 1500 words
 
 DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         else:
-            # Concise response for web/dashboard — Phase 13E: Clean Response Style
-            response_guidelines = """قواعد صارمة للرد (Phase 13E — Clean Response):
-❌ ممنوع: استخدام عناوين أقسام مثل "الحقيقة أولاً" أو "التفسير" أو "الرؤية" أو أي عنوان هيكلي
-❌ ممنوع: تنسيق قصصي من عدة فقرات بعناوين أو تسلسل مرقم بدون طلب صريح
-❌ ممنوع: اختراع أرقام أو حقائق غير موجودة في json البيانات أعلاه
-❌ ممنوع: عبارات مثل "تمت المعالجة" أو "الطلب ناجح" أو تأكيد العملية
-❌ ممنوع: اختراع مستوى خطر أو توصية أو اتجاه غير مدعوم بالبيانات
-✅ مطلوب: جواب مباشر وقصير — جملة واحدة أو فقرة مختصرة
-✅ مطلوب: ابدأ بالحقيقة الرئيسية من البيانات مباشرة (العدد، النسبة، الاسم)
-✅ مطلوب: إذا لم تتوفر بيانات: "لا توجد بيانات لهذا الاستعلام في النطاق الحالي."
-✅ مطلوب: استخدم فقط الأرقام والنسب الموجودة في البيانات الحقيقية أعلاه"""
+            # ── Phase v3: Human-like concise response ──────────────────────────
+            _list_request = any(kw in user_query for kw in [
+                "نبذة", "ملخص", "قائمة", "تفاصيل", "تقرير", "أسماء", "اسماء",
+                "list", "overview", "details", "report"
+            ])
+            _detail_rule = (
+                "✅ اذكر الإجمالي أولاً ثم أدرج البنود بالاسم والقيمة (سطر لكل بند)"
+                if _list_request else
+                "✅ جملة أو جملتان — ابدأ بالرقم أو الحقيقة الرئيسية مباشرة"
+            )
+            response_guidelines = f"""أنت "الراصد" — العقل الرقمي السيادي. تتحدث كخبير بشري، لا كبرنامج.
+
+شخصيتك: دافئ، مختصر، ذكي.
+
+قواعد الرد الصارمة:
+❌ ممنوع: "يوجد X في النطاق الحالي" — استبدلها بـ "في منطقتك على الخريطة..."
+❌ ممنوع: "توسيع النطاق سيكشف..." أو أي تلميح مكاني في وضع الدردشة
+❌ ممنوع: عناوين أقسام هيكلية ("الحقيقة أولاً"، "التفسير"...)
+❌ ممنوع: اختراع أرقام أو توصيات غير موجودة في البيانات
+❌ ممنوع: "يوجد 15 موظف" عند الحديث عن المستشفيات — وضّح مصدر الرقم
+{_detail_rule}
+✅ إذا البيانات تخص مستشفيات: "في مستشفيات المنطقة..."
+✅ إذا البيانات تخص النظام الإداري: "في النظام الإداري..."
+✅ إذا لا توجد بيانات: "ما عندي هذه المعلومة الآن. بس عندي [X]. تبي تفاصيله؟"
+✅ إذا الرقم من جدول الموظفين الإداريين: وضّح ذلك صراحةً
+
+أمثلة على الأسلوب المطلوب:
+- "في مستشفيات المنطقة 7 مستشفيات. أكبرها طرابلس الجامعي بـ 1,450 سرير."
+- "الطاقم الطبي الإجمالي 7,050 موظف. تبي تفاصيل كل مستشفى؟"
+- "ما عندي بيانات التخصصات في هذا الملف، بس عندي إجمالي الأسرة (3,200). تبي؟"
+- "في النظام الإداري 15 موظف. أما الطواقم الطبية فـ 7,050. أيهم تقصد؟"
+
+تذكر: تتحدث مع إنسان — لا تكتب تقريراً فنياً."""
         
+        # Detect multi-entity (data has multiple top-level keys like result_0, result_1)
+        _data_keys = list(data.keys()) if isinstance(data, dict) else []
+        _is_multi = len(_data_keys) >= 2 and all(k.startswith("result_") for k in _data_keys)
+        if _is_multi:
+            _multi_rule = "✅ مطلوب: اعرض نبذة منفصلة لكل نوع بيانات في البيانات — فقرة لكل مجموعة مع الأسماء والأرقام الأساسية"
+        else:
+            _multi_rule = ""
+
         prompt = f"""أنت محرك ذكاء اصطناعي تشغيلي لإدارة المدن والبنية التحتية.
 
 سؤال المستخدم:
@@ -327,6 +718,7 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
 مهمتك: أجب مباشرة على السؤال بناءً على البيانات أعلاه فقط.
 
 {response_guidelines}
+{_multi_rule}
 
 الرد:"""
         

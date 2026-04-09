@@ -124,10 +124,14 @@ class TaskPlanner:
         
         elif intent.intent_type == IntentType.ANOMALY:
             return self._plan_anomaly(intent, context)
-        
+
+        # Phase SAT-1: satellite corridor intelligence
+        elif intent.intent_type.value == "satellite":
+            return self._plan_satellite(intent, context)
+
         else:
-            # UNKNOWN → route to LLM for decision making (PHASE 13)
-            return self._plan_llm_decision(intent)
+            # Phase 14D: UNKNOWN → not_understood (LLM does NOT decide execution)
+            return self._plan_not_understood(intent)
     
     def _plan_greeting(self) -> ExecutionPlan:
         """خطة للرد على التحيات"""
@@ -327,31 +331,41 @@ class TaskPlanner:
         )
     
     def _plan_unknown(self, intent: Intent) -> ExecutionPlan:
-        """خطة للنوايا غير المعروفة — legacy fallback"""
-        return self._plan_llm_decision(intent)
-    
-    def _plan_llm_decision(self, intent: Intent) -> ExecutionPlan:
+        """Phase 14D: غير معروف — يُعيد not_understood بدلاً من تفويض LLM"""
+        return self._plan_not_understood(intent)
+
+    def _plan_not_understood(
+        self, intent: Intent
+    ) -> ExecutionPlan:
         """
-        PHASE 13: LLM decides which engines to call.
-        Routes to llm_decide tool which uses COMPLEX_REASONING.
+        Phase 14D — القانون: UNKNOWN intent = not_understood.
+        LLM لا يقرر مسار التنفيذ أبداً.
+
+        التدفق: execution_engine تلتقي هذه الخطة وتُعيد
+        grounded=False للـ synthesizer ليصيغ رسالة "not_understood" بالعربية.
         """
-        entities = intent.entities or {}
-        entities["question"] = entities.get("question", "")
         return ExecutionPlan(
             strategy=ExecutionStrategy.SINGLE,
-            steps=[
-                TaskStep(
-                    tool_name="llm_decide",
-                    parameters=entities,
-                    output_key="llm_decision"
-                )
-            ],
+            steps=[],   # لا أدوات — لا ړبرنامج تنفيذ
             metadata={
-                "response_type": "llm_decision",
-                "requires_llm": True,
-                "original_intent": intent.to_dict()
+                "response_type":  "not_understood",
+                "requires_execution": False,
+                "grounded":       False,
+                "no_data":        True,
+                "original_question": (intent.entities or {}).get("question", ""),
+                "original_intent":   intent.to_dict(),
             }
         )
+
+    def _plan_llm_decision(self, intent: Intent) -> ExecutionPlan:
+        """
+        Phase 14D — محجوب في مسار التنفيذ.
+        محجوظ كمرجع تاريخي فقط — لا يُستدعى بعد الآن.
+        """
+        logger.warning(
+            "⚠️ [PLANNER] _plan_llm_decision called — redirecting to _plan_not_understood (Phase 14D)"
+        )
+        return self._plan_not_understood(intent)
     
     def _plan_spatial(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
         """PHASE 13: Plan for spatial GIS operations"""
@@ -419,7 +433,38 @@ class TaskPlanner:
                 "operation": entities.get("operation", "risk_analysis")
             }
         )
-    
+
+    def _plan_satellite(self, intent: Intent, context: Dict[str, Any]) -> ExecutionPlan:
+        """Phase SAT-1: Plan for satellite corridor intelligence."""
+        entities = intent.entities or {}
+        # Corridor coords come from context (drawn path from GIS frontend)
+        corridor_params: Dict[str, Any] = {
+            "question":  entities.get("question", ""),
+            "operation": entities.get("operation", "corridor_analysis"),
+        }
+        if context.get("corridor_coords"):
+            corridor_params["coords"] = context["corridor_coords"]
+        if context.get("bbox"):
+            corridor_params["bbox"] = context["bbox"]
+        if context.get("buffer_m"):
+            corridor_params["buffer_m"] = context["buffer_m"]
+        if context.get("years"):
+            corridor_params["years"] = context["years"]
+        return ExecutionPlan(
+            strategy=ExecutionStrategy.SINGLE,
+            steps=[
+                TaskStep(
+                    tool_name="satellite_corridor",
+                    parameters=corridor_params,
+                    output_key="satellite_result"
+                )
+            ],
+            metadata={
+                "response_type": "satellite_corridor",
+                "operation": entities.get("operation", "corridor_analysis"),
+            }
+        )
+
     def _extract_parameters(self, entities: Dict[str, Any], tool: Optional[Tool]) -> Dict[str, Any]:
         """استخراج معاملات الأداة من الكيانات المستخرجة"""
         if not tool:

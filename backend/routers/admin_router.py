@@ -811,3 +811,240 @@ async def check_gateway_connection():
             "connected": False,
             "error": str(e)
         }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DEPARTMENT ASSET ADD (بدون موقع جغرافي — تنتظر فريق GIS لإضافة الإحداثيات)
+# ─────────────────────────────────────────────────────────────────────────────
+
+import uuid as _uuid
+import json as _json
+
+
+class DeptAssetRequest(BaseModel):
+    asset_name: str
+    asset_type: str = "DepartmentEntry"
+    department: str          # "admin" | "finance" | "hr" ...
+    properties: Dict[str, Any] = {}
+    tenant_id: str
+    project_id: Optional[str] = None
+    user_id: Optional[str] = "system"
+
+
+def _admin_pool():
+    try:
+        from main import app
+        return app.state.db_pool
+    except Exception:
+        try:
+            from db_pool import get_pool
+            return get_pool()
+        except Exception as exc:
+            raise RuntimeError(f"Cannot get DB pool: {exc}")
+
+
+@router.post("/assets/add-from-department", tags=["Admin"])
+async def add_asset_from_department(body: DeptAssetRequest):
+    """
+    أقسام Admin أو Finance تُدخل بيانات الأصل بدون موقع جغرافي.
+    يُسجَّل بحالة pending_review وتُرسَل للجهة التالية في سلسلة الموافقة.
+    GIS يُضيف الإحداثيات لاحقًا.
+    """
+    asset_label = f"{body.department.upper()[:3]}-{_uuid.uuid4().hex[:8].upper()}"
+    source = f"{body.department}_manual_entry"
+
+    try:
+        pool = _admin_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO workspace.assets (
+                    id, asset_id, asset_name, asset_type,
+                    status, review_status, review_level,
+                    source_type, tenant_id, project_id,
+                    properties
+                ) VALUES (
+                    gen_random_uuid(), $1, $2, $3,
+                    'pending_review', 'pending_review', 'gis',
+                    $4, $5, $6,
+                    $7::jsonb
+                )
+                """,
+                asset_label,
+                body.asset_name,
+                body.asset_type,
+                source,
+                body.tenant_id,
+                body.project_id,
+                _json.dumps(body.properties),
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    # إشعار فريق GIS بأن أصلًا جديدًا يحتاج إحداثيات + مراجعة
+    try:
+        from notifications.notify import notify_department
+        await notify_department(
+            "gis", asset_label, "needs_location",
+            body.tenant_id,
+            f"أُضيف من قِبَل قسم {body.department}"
+        )
+    except Exception as exc:
+        pass  # notification failure must not block response
+
+    return {
+        "status": "pending_review",
+        "asset_id": asset_label,
+        "source_type": source,
+        "message": "تمت الإضافة. الأصل في انتظار مراجعة GIS وإضافة الإحداثيات.",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PHASE 7: EMPLOYEE TRANSFER & MISSING EMPLOYEE MANAGEMENT
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TransferRequest(BaseModel):
+    employee_id: int
+    from_asset_id: Optional[str] = None
+    to_asset_id: str
+    reason: Optional[str] = None
+    tenant_id: str
+    user_id: Optional[str] = "system"
+
+
+class AddEmployeeRequest(BaseModel):
+    name: str
+    role: Optional[str] = None
+    department: Optional[str] = None
+    asset_id: Optional[str] = None
+    project_id: Optional[int] = None
+    tenant_id: str
+    user_id: Optional[str] = "system"
+
+
+@router.post("/employee/transfer", tags=["Admin"])
+async def transfer_employee(body: TransferRequest):
+    """
+    نقل موظف من أصل إلى آخر مع تسجيل السبب في سجل النقل.
+    يُحدِّث current_asset_id للموظف.
+    """
+    pool = _admin_pool()
+    async with pool.acquire() as conn:
+        # Verify employee exists
+        emp = await conn.fetchrow(
+            "SELECT id, name FROM workspace.employees WHERE id = $1", body.employee_id
+        )
+        if emp is None:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail=f"موظف رقم {body.employee_id} غير موجود")
+
+        # Log transfer
+        await conn.execute(
+            """
+            INSERT INTO workspace.employee_transfers
+                (employee_id, from_asset_id, to_asset_id, transferred_by, reason, tenant_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            body.employee_id,
+            body.from_asset_id,
+            body.to_asset_id,
+            body.user_id,
+            body.reason,
+            body.tenant_id,
+        )
+
+        # Update employee's current asset
+        await conn.execute(
+            "UPDATE workspace.employees SET current_asset_id = $1 WHERE id = $2",
+            body.to_asset_id,
+            body.employee_id,
+        )
+
+    return {
+        "status": "transferred",
+        "employee_id": body.employee_id,
+        "employee_name": emp["name"],
+        "to_asset_id": body.to_asset_id,
+        "message": f"تم نقل الموظف «{emp['name']}» بنجاح",
+    }
+
+
+@router.post("/employee/add-missing", tags=["Admin"])
+async def add_missing_employee(body: AddEmployeeRequest):
+    """
+    إضافة موظف غير موجود في سجلات الإدارة (مكتشَف من نتائج المطابقة).
+    """
+    pool = _admin_pool()
+    import datetime as _dt
+
+    async with pool.acquire() as conn:
+        new_id = await conn.fetchval(
+            """
+            INSERT INTO workspace.employees
+                (name, role, department, current_asset_id, project_id, tenant_id, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING id
+            """,
+            body.name,
+            body.role,
+            body.department,
+            body.asset_id,
+            body.project_id,
+            body.tenant_id,
+            _dt.datetime.utcnow(),
+        )
+
+        # Tag the asset so reviewer knows a missing employee was resolved
+        if body.asset_id:
+            await conn.execute(
+                """
+                UPDATE workspace.assets
+                SET properties = properties ||
+                    jsonb_build_object(
+                        '_missing_employees_added',
+                        COALESCE(properties->'_missing_employees_added', '[]'::jsonb)
+                        || jsonb_build_array($1)
+                    )
+                WHERE asset_id = $2
+                """,
+                body.name,
+                body.asset_id,
+            )
+
+    return {
+        "status": "added",
+        "employee_id": new_id,
+        "employee_name": body.name,
+        "message": f"تم إضافة الموظف «{body.name}» إلى سجلات الإدارة",
+    }
+
+
+@router.get("/employee/transfers", tags=["Admin"])
+async def get_employee_transfers(
+    tenant_id: str,
+    employee_id: Optional[int] = None,
+    limit: int = 50,
+):
+    """عرض سجل نقل الموظفين لمراجعة المدير"""
+    pool = _admin_pool()
+    async with pool.acquire() as conn:
+        if employee_id:
+            rows = await conn.fetch(
+                """SELECT t.*, e.name AS employee_name
+                   FROM workspace.employee_transfers t
+                   LEFT JOIN workspace.employees e ON e.id = t.employee_id
+                   WHERE t.tenant_id = $1 AND t.employee_id = $2
+                   ORDER BY t.transferred_at DESC LIMIT $3""",
+                tenant_id, employee_id, limit,
+            )
+        else:
+            rows = await conn.fetch(
+                """SELECT t.*, e.name AS employee_name
+                   FROM workspace.employee_transfers t
+                   LEFT JOIN workspace.employees e ON e.id = t.employee_id
+                   WHERE t.tenant_id = $1
+                   ORDER BY t.transferred_at DESC LIMIT $2""",
+                tenant_id, limit,
+            )
+    return {"count": len(rows), "data": [dict(r) for r in rows]}

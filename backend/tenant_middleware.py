@@ -112,6 +112,13 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
             "/api/ai",  # All AI endpoints (public access for assistant)
             "/gis",  # GIS endpoints (spatial data access)
             "/admin-control",  # Admin Control Center (system-level admin) - NO /api prefix
+            "/api/v1/procurement",  # Procurement module (ERP)
+            "/api/v1/inventory",  # Inventory module (ERP)
+            "/api/v1/accounting",  # Accounting module (ERP)
+            "/api/v1/approval",  # Workflow approvals (ERP)
+            "/api/v1/contracts",  # Contracts & contractors (ERP)
+            "/api/v1/project-control",  # Project execution & progress tracking (ERP)
+            "/api/v1/corrosion",        # Corrosion management (dedicated DB connection)
         ]
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
