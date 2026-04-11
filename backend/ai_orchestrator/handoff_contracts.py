@@ -119,7 +119,7 @@ def build_corrosion_handoff(
     stress_val    = next((m["value"] for m in qi.environmental_stress if m.id == "env_stress_idx"), None)
     stress_tier   = next((m["value"] for m in qi.environmental_stress if m.id == "env_stress_tier"), None)
     drain_need    = next((d["need_tier"] for d in corrosion_deficits if d["id"] == "drainage_review_need"), None)
-    field_need    = next((d["need_tier"] for d in deficit.deficits if d.id == "field_validation_need"), None)
+    field_need    = next((d.need_tier for d in deficit.deficits if d.id == "field_validation_need"), None)
 
     machine_usable = {
         "scene_uid":             temporal["scene_uid"],
@@ -223,7 +223,7 @@ def build_planning_handoff(
     }
 
     greening_tier = next(
-        (d["need_tier"] for d in deficit.deficits if d.id == "greening_deficit"), "—"
+        (d.need_tier for d in deficit.deficits if d.id == "greening_deficit"), "—"
     )
 
     human_summary = (

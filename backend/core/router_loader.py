@@ -146,6 +146,13 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "description": "Phase S5 - Canonical consumer contracts with confidence, validity, and semantics"
         },
         {
+            "name": "Satellite Area Report (S11)",
+            "import_path": "gis_satellite.area_report_api",
+            "router_var": "area_report_router",
+            "prefix": "/api/v1",
+            "description": "Phase S11 - Human Arabic spatial report: buildings, trees, roads, environment"
+        },
+        {
             "name": "GIS Analysis Routes",
             "import_path": "gis.analysis_routes",
             "router_var": "router",

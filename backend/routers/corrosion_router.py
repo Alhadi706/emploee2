@@ -857,6 +857,310 @@ async def _insert_cp_survey_data(
     }
 
 
+# ─── SVY File Analyser ────────────────────────────────────────────────────────
+
+def _analyse_svy_file(raw: bytes, filename: str) -> Dict:
+    """
+    Inspect a .svy file and return a structured analysis dict.
+
+    Returns a dict with keys:
+      file_mode   : 'svy_text' | 'svy_binary' | 'svy_unknown'
+      supported   : bool
+      delimiter   : str | None          (if text)
+      raw_headers : list[str]           (if text)
+      rows        : list[dict]          (sample, if text)
+      row_count   : int                 (if text)
+      gis_usable  : bool
+      coord_fields: dict                (semantic → detected column name)
+      gis_points  : list[dict]         (geojson-compatible, if gis_usable)
+      crs_guess   : str | None
+      message_ar  : str
+      details     : str
+    """
+    result: Dict = {
+        "file_mode": "svy_unknown",
+        "supported": False,
+        "delimiter": None,
+        "raw_headers": [],
+        "rows": [],
+        "row_count": 0,
+        "gis_usable": False,
+        "coord_fields": {},
+        "gis_points": [],
+        "crs_guess": None,
+        "message_ar": "",
+        "details": "",
+    }
+
+    if not raw:
+        result["message_ar"] = "الملف فارغ أو تالف"
+        result["details"] = "empty file"
+        return result
+
+    # ── 1. Binary / text detection ────────────────────────────────────────────
+    sample_bytes = raw[:4096]
+    null_count   = sample_bytes.count(b'\x00')
+    printable    = sum(1 for b in sample_bytes if 32 <= b < 127 or b in (9, 10, 13))
+    printable_ratio = printable / len(sample_bytes) if sample_bytes else 0
+
+    # Known binary magic bytes for common .svy origins
+    # Trimble .svy / Job-XML compressed: starts with PK or binary blob
+    IS_BINARY = (
+        null_count > len(sample_bytes) * 0.02       # >2% nulls → binary
+        or printable_ratio < 0.90                   # <90% printable → binary
+        or raw[:4] == b'PK\x03\x04'                 # ZIP/OXML container
+        or raw[:2] == b'\xff\xfe'                    # UTF-16 LE BOM (some Trimble)
+        or raw[:2] == b'\xfe\xff'                    # UTF-16 BE BOM
+    )
+
+    if IS_BINARY:
+        result["file_mode"] = "svy_binary"
+        result["message_ar"] = (
+            "الملف بصيغة مساحية خاصة (binary) — غير قابل للقراءة المباشرة حالياً. "
+            "يرجى تصديره من برنامج المساحة بصيغة CSV أو DXF أو TXT أو XLSX."
+        )
+        result["details"] = (
+            f"null_count={null_count}, printable_ratio={printable_ratio:.2f}, "
+            f"magic={raw[:4].hex()}"
+        )
+        return result
+
+    # ── 2. Text-based parsing ─────────────────────────────────────────────────
+    result["file_mode"] = "svy_text"
+
+    try:
+        # Try UTF-8 first, fall back to latin-1
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1", errors="replace")
+
+        lines = [l for l in text.splitlines() if l.strip()]
+
+        if not lines:
+            result["message_ar"] = "الملف نصي لكنه فارغ"
+            result["details"] = "no non-empty lines"
+            return result
+
+        # Detect delimiter from first non-comment line
+        sample_line = next((l for l in lines if not l.startswith(("#", "!", ";", "/"))), lines[0])
+        tab_c   = sample_line.count("\t")
+        comma_c = sample_line.count(",")
+        semi_c  = sample_line.count(";")
+        space_c = len(sample_line.split()) - 1
+
+        if tab_c >= 2:
+            delim = "\t"
+        elif comma_c >= 2:
+            delim = ","
+        elif semi_c >= 2:
+            delim = ";"
+        elif space_c >= 2:
+            delim = r"\s+"     # whitespace-split (fixed-width style)
+        else:
+            delim = ","        # fallback
+
+        import csv as _csv_mod
+        import pandas as _pd
+
+        if delim == r"\s+":
+            df = _pd.read_csv(
+                io.StringIO(text), sep=r"\s+", comment="#",
+                dtype=str, header=None, engine="python",
+                on_bad_lines="skip"
+            )
+            delim_display = "whitespace"
+        else:
+            df = _pd.read_csv(
+                io.StringIO(text), sep=delim, comment="#",
+                dtype=str, header=None, engine="python",
+                on_bad_lines="skip"
+            )
+            delim_display = repr(delim)
+
+        if df.empty:
+            result["message_ar"] = "تعذّر استخراج بيانات من الملف النصي"
+            result["details"] = "pandas returned empty dataframe"
+            return result
+
+        # Promote first row to header if it looks like text labels
+        first_row = df.iloc[0].fillna("").astype(str)
+        looks_like_header = all(
+            not _is_numeric_str(v) for v in first_row if v.strip()
+        )
+        if looks_like_header and len(df) > 1:
+            df.columns = [str(v).strip() for v in first_row]
+            df = df.iloc[1:].reset_index(drop=True)
+        else:
+            df.columns = [f"col_{i}" for i in range(len(df.columns))]
+
+        df = df.fillna("")
+        headers = list(df.columns)
+        sample_rows = df.head(20).to_dict(orient="records")
+        row_count = len(df)
+
+        result["supported"]    = True
+        result["delimiter"]    = delim_display
+        result["raw_headers"]  = headers
+        result["rows"]         = sample_rows
+        result["row_count"]    = row_count
+        result["message_ar"]   = f"تم قراءة الملف بنجاح — {row_count} صف، {len(headers)} عمود"
+        result["details"]      = f"delimiter={delim_display}, rows={row_count}, cols={len(headers)}"
+
+        # ── 3. Semantic column detection ──────────────────────────────────────
+        coord_map = _detect_svy_coord_columns(headers, sample_rows)
+        result["coord_fields"] = coord_map
+
+        # ── 4. GIS-ready output ───────────────────────────────────────────────
+        if coord_map.get("x") and coord_map.get("y"):
+            points = []
+            crs_guess = None
+            x_col = coord_map["x"]
+            y_col = coord_map["y"]
+            z_col = coord_map.get("z")
+            id_col = coord_map.get("id")
+            code_col = coord_map.get("code")
+            dist_col = coord_map.get("distance")
+
+            for _, row in df.iterrows():
+                try:
+                    xv = float(str(row.get(x_col, "")).replace(",", "."))
+                    yv = float(str(row.get(y_col, "")).replace(",", "."))
+                except (ValueError, TypeError):
+                    continue
+
+                # CRS heuristic: lat/lon range
+                if crs_guess is None:
+                    if -180 <= xv <= 180 and -90 <= yv <= 90:
+                        crs_guess = "EPSG:4326 (WGS84 — inferred from value range)"
+                    elif 200000 <= abs(xv) <= 900000:
+                        crs_guess = "UTM-projected (easting range — confirm zone)"
+                    else:
+                        crs_guess = "unknown — please confirm CRS"
+
+                props: Dict = {
+                    "x": xv, "y": yv,
+                    "nace_standard": "SP0169",
+                }
+                if z_col and str(row.get(z_col, "")).strip():
+                    try:
+                        props["elevation"] = float(str(row[z_col]).replace(",", "."))
+                    except ValueError:
+                        pass
+                if id_col:
+                    props["point_id"] = str(row.get(id_col, "")).strip()
+                if code_col:
+                    props["code"] = str(row.get(code_col, "")).strip()
+                if dist_col and str(row.get(dist_col, "")).strip():
+                    try:
+                        props["chainage"] = float(str(row[dist_col]).replace(",", "."))
+                    except ValueError:
+                        pass
+
+                geom_coords = [xv, yv]
+                if "elevation" in props:
+                    geom_coords.append(props["elevation"])
+
+                points.append({
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": geom_coords},
+                    "properties": props,
+                })
+
+            if points:
+                result["gis_usable"] = True
+                result["gis_points"] = points[:500]   # cap at 500 for preview
+                result["crs_guess"]  = crs_guess
+                result["message_ar"] += (
+                    f" — {len(points)} نقطة جيوديسية مكتشفة"
+                    + (f" | إحداثيات: {crs_guess}" if crs_guess else "")
+                )
+
+    except Exception as exc:
+        result["file_mode"] = "svy_unknown"
+        result["supported"] = False
+        result["message_ar"] = f"خطأ أثناء قراءة الملف: {str(exc)[:200]}"
+        result["details"] = str(exc)[:400]
+
+    return result
+
+
+def _is_numeric_str(s: str) -> bool:
+    """Return True if the string looks like a number (int or float)."""
+    try:
+        float(s.replace(",", "."))
+        return True
+    except (ValueError, AttributeError):
+        return False
+
+
+# Column aliases for SVY semantic detection
+_SVY_COORD_ALIASES: Dict[str, List[str]] = {
+    "id": [
+        "pt", "point", "point_id", "pt_id", "id", "name", "no", "num",
+        "point no", "point name", "station", "stn", "ref", "reference",
+        "رقم", "نقطة", "اسم",
+    ],
+    "x": [
+        "x", "easting", "east", "e", "lon", "longitude", "long",
+        "x_coord", "xcoord", "x coord", "x(m)", "easting(m)",
+        "إحداثي س", "شرقية",
+    ],
+    "y": [
+        "y", "northing", "north", "n", "lat", "latitude",
+        "y_coord", "ycoord", "y coord", "y(m)", "northing(m)",
+        "إحداثي ص", "شمالية",
+    ],
+    "z": [
+        "z", "elev", "elevation", "height", "h", "ht", "alt", "altitude",
+        "z_coord", "z(m)", "elev(m)", "ground_elev",
+        "ارتفاع", "منسوب",
+    ],
+    "code": [
+        "code", "desc", "description", "feature", "type", "class",
+        "sym", "symbol", "attribute", "layer",
+        "رمز", "وصف", "نوع",
+    ],
+    "distance": [
+        "dist", "distance", "chainage", "chain", "km", "station",
+        "chainage_m", "ch", "milepost",
+        "مسافة", "كيلومتراج",
+    ],
+}
+
+
+def _detect_svy_coord_columns(headers: List[str], rows: List[Dict]) -> Dict[str, str]:
+    """
+    Map semantic field names to actual column headers found in the SVY file.
+    Returns e.g. {'x': 'Easting', 'y': 'Northing', 'z': 'Elev', ...}
+    """
+    headers_lower = {h.lower().strip(): h for h in headers}
+    result: Dict[str, str] = {}
+
+    for sem_key, aliases in _SVY_COORD_ALIASES.items():
+        for alias in aliases:
+            al_lower = alias.lower().strip()
+            if al_lower in headers_lower:
+                result[sem_key] = headers_lower[al_lower]
+                break
+
+    # Positional fallback for headerless files with ≥3 numeric cols
+    if not result and rows:
+        numeric_cols = []
+        for col in headers:
+            vals = [r.get(col, "") for r in rows[:10]]
+            numv = sum(1 for v in vals if _is_numeric_str(str(v)))
+            if numv >= max(1, len(vals) // 2):
+                numeric_cols.append(col)
+        if len(numeric_cols) >= 2:
+            result["x"] = numeric_cols[0]
+            result["y"] = numeric_cols[1]
+        if len(numeric_cols) >= 3:
+            result["z"] = numeric_cols[2]
+
+    return result
+
+
 # ─── POST /cp-preview ─────────────────────────────────────────────────────────
 
 @router.post("/cp-preview")
@@ -875,10 +1179,32 @@ async def cp_survey_preview(
     filename = file.filename or "upload"
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
-    UNSUPPORTED = {"svy", "dxf", "dwg", "pdf", "doc", "docx", "ppt", "pptx",
+    UNSUPPORTED = {"dxf", "dwg", "pdf", "doc", "docx", "ppt", "pptx",
                    "shp", "gpx", "kml", "geojson", "dat", "bin", "prn"}
     if ext in UNSUPPORTED:
         return {"is_cp_survey": False, "confidence": 0, "reason": f"unsupported format: .{ext}"}
+
+    # ── SVY files: route to dedicated analyser ────────────────────────────────
+    if ext == "svy":
+        svy = _analyse_svy_file(content, filename)
+        return {
+            "is_cp_survey":      False,
+            "confidence":        0,
+            "file_type":         "svy",
+            "svy_mode":          svy["file_mode"],
+            "svy_supported":     svy["supported"],
+            "svy_delimiter":     svy["delimiter"],
+            "detected_fields":   svy["raw_headers"],
+            "sample_rows":       svy["rows"][:5],
+            "row_count":         svy["row_count"],
+            "gis_usable":        svy["gis_usable"],
+            "coord_fields":      svy["coord_fields"],
+            "gis_points":        svy["gis_points"][:10],  # preview only
+            "crs_guess":         svy["crs_guess"],
+            "message_ar":        svy["message_ar"],
+            "details":           svy["details"],
+            "reason":            svy["file_mode"],
+        }
 
     # ── Parse the file (same logic as upload endpoint) ────────────────────────
     raw = content
@@ -1016,7 +1342,7 @@ async def upload_observations(
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     # ── Graceful rejection for known unsupported formats ─────────────────────
-    UNSUPPORTED = {"svy", "dxf", "dwg", "pdf", "doc", "docx", "ppt", "pptx",
+    UNSUPPORTED = {"dxf", "dwg", "pdf", "doc", "docx", "ppt", "pptx",
                    "shp", "gpx", "kml", "geojson", "dat", "bin", "prn"}
     if ext in UNSUPPORTED:
         raise HTTPException(422, detail={
@@ -1024,13 +1350,53 @@ async def upload_observations(
             "file_ext": ext,
             "message": f"صيغة .{ext} غير مدعومة مباشرةً.",
             "action": "يرجى تحويل الملف إلى CSV أو XLSX أو XLS ثم إعادة الرفع.",
-            "how_to_convert": (
-                "افتح الملف في برنامج الفحص (e.g. WinCAPS / ROSEN / 3P Services) "
-                "ثم اختَر Export → CSV أو Excel."
-                if ext == "svy" else
-                f"افتح الملف وصدّره بصيغة CSV أو Excel."
-            ),
         })
+
+    # ── SVY files: dedicated analysis path ────────────────────────────────────
+    if ext == "svy":
+        raw = await file.read()
+        svy = _analyse_svy_file(raw, filename)
+        if not svy["supported"]:
+            raise HTTPException(422, detail={
+                "status":                     "svy_binary_detected" if svy["file_mode"] == "svy_binary" else "svy_unknown",
+                "supported":                  False,
+                "file_type":                  "svy",
+                "svy_mode":                   svy["file_mode"],
+                "message_ar":                 svy["message_ar"],
+                "recommended_export_formats": ["CSV", "DXF", "TXT", "XLSX"],
+                "action_ar": (
+                    "يرجى فتح الملف في برنامج المساحة (مثل Trimble Access أو WinCAPS) وتصديره بصيغة CSV أو TXT."
+                    if svy["file_mode"] == "svy_binary" else
+                    "تعذّر قراءة هذا الملف — تحقّق من أن الملف غير تالف."
+                ),
+                "details": svy["details"],
+            })
+        # Text-parsed SVY: return structured result (not inserted into DB)
+        return {
+            "status":            "svy_parsed",
+            "processing_status": "success",
+            "file_type":         "svy",
+            "svy_mode":          svy["file_mode"],
+            "filename":          filename,
+            "row_count":         svy["row_count"],
+            "raw_headers":       svy["raw_headers"],
+            "sample_rows":       svy["rows"][:10],
+            "delimiter":         svy["delimiter"],
+            "coord_fields":      svy["coord_fields"],
+            "gis_usable":        svy["gis_usable"],
+            "gis_points":        svy["gis_points"],
+            "crs_guess":         svy["crs_guess"],
+            "message_ar":        svy["message_ar"],
+            "recommended_next": (
+                "يمكن ربط هذه النقاط بجلسة مسح CP أو عمل فضاء جغرافي GIS"
+                if svy["gis_usable"] else
+                "تحقّق من أعمدة الملف وحدد كيفية استخدامه مع بيانات الخط"
+            ),
+            "total_rows":    svy["row_count"],
+            "inserted_rows": 0,
+            "skipped_rows":  0,
+            "failed_rows":   0,
+        }
 
     if ext not in ("csv", "xls", "xlsx"):
         raise HTTPException(422, detail={
@@ -1920,10 +2286,10 @@ async def get_degradation_types():
 # ─── CP Survey Endpoints ───────────────────────────────────────────────────────
 
 _CP_RISK_EXPLANATIONS = {
-    "PROTECTED": "الجهد أقل من -850 mV — حماية كاثودية جيدة وفق معيار NACE SP0169",
-    "WEAK":      "الجهد بين -700 و -850 mV — حماية غير مستقرة، يُوصى بمراجعة نظام CP",
-    "CRITICAL":  "الجهد أعلى من -700 mV — لا توجد حماية كاثودية فعالة، خطر تآكل مباشر",
-    "UNKNOWN":   "لا توجد بيانات قياس كافية لتحديد حالة الحماية",
+    "PROTECTED":     "الجهد أقل من −850 mV — حماية كاثودية كاملة وفق معيار NACE SP0169",
+    "MARGINAL":      "الجهد بين −700 و −850 mV — حماية هامشية، يُوصى بمراجعة نظام CP وفق NACE SP0169",
+    "NOT_PROTECTED": "الجهد أعلى من −700 mV — لا توجد حماية كاثودية فعالة، خطر تآكل مباشر — NACE SP0169",
+    "UNKNOWN":       "لا توجد بيانات قياس كافية لتحديد حالة الحماية",
 }
 
 
@@ -1956,9 +2322,9 @@ def _compute_fixed_segments(chart_data: list, segment_size: float) -> list:
             # Classify bucket by average potential
             status, _, severity = _classify_cp_point(avg_np / 1000.0 if avg_np is not None else None)
 
-            protected_pts = sum(1 for p in pts if p["protection_status"] == "PROTECTED")
-            weak_pts      = sum(1 for p in pts if p["protection_status"] == "WEAK")
-            critical_pts  = sum(1 for p in pts if p["protection_status"] == "CRITICAL")
+            protected_pts     = sum(1 for p in pts if p["protection_status"] == "PROTECTED")
+            marginal_pts      = sum(1 for p in pts if p["protection_status"] == "MARGINAL")
+            not_protected_pts = sum(1 for p in pts if p["protection_status"] == "NOT_PROTECTED")
 
             result.append({
                 "seg_id":         f"{int(bucket_start)}-{int(bucket_end)}",
@@ -1970,9 +2336,9 @@ def _compute_fixed_segments(chart_data: list, segment_size: float) -> list:
                 "classification": status,
                 "severity_score": severity,
                 "risk_explanation": _CP_RISK_EXPLANATIONS.get(status, ""),
-                "protected_pts":  protected_pts,
-                "weak_pts":       weak_pts,
-                "critical_pts":   critical_pts,
+                "protected_pts":     protected_pts,
+                "marginal_pts":      marginal_pts,
+                "not_protected_pts": not_protected_pts,
                 # GIS-ready output
                 "gis": {
                     "start_distance": bucket_start,
@@ -2072,8 +2438,8 @@ def _classify_cp_point(natural_potential) -> tuple:
     if natural_potential <= _CP_THRESHOLD_V:
         return "PROTECTED", "PROTECTED", 0
     if natural_potential <= _CP_WEAK_V:
-        return "WEAK", "WEAK", 5
-    return "CRITICAL", "CRITICAL", 10
+        return "MARGINAL", "MARGINAL", 5
+    return "NOT_PROTECTED", "NOT_PROTECTED", 10
 
 
 def _build_segments(points_with_status: list) -> list:
@@ -2166,10 +2532,12 @@ async def cp_analysis(
 
     # Compute statistics
     total = len(chart_data)
-    protected   = sum(1 for p in chart_data if p["protection_status"] == "PROTECTED")
-    weak        = sum(1 for p in chart_data if p["protection_status"] == "WEAK")
-    critical    = sum(1 for p in chart_data if p["protection_status"] == "CRITICAL")
-    protected_pct = round(protected / total * 100, 1) if total else 0
+    protected     = sum(1 for p in chart_data if p["protection_status"] == "PROTECTED")
+    marginal      = sum(1 for p in chart_data if p["protection_status"] == "MARGINAL")
+    not_protected = sum(1 for p in chart_data if p["protection_status"] == "NOT_PROTECTED")
+    protected_pct     = round(protected     / total * 100, 1) if total else 0
+    marginal_pct      = round(marginal      / total * 100, 1) if total else 0
+    not_protected_pct = round(not_protected / total * 100, 1) if total else 0
 
     np_values = [p["natural_potential"] for p in chart_data if p["natural_potential"] is not None]
     sv_values = [p["shift_value"]       for p in chart_data if p["shift_value"]       is not None]
@@ -2179,9 +2547,9 @@ async def cp_analysis(
 
     # Consecutive-status segments (for natural break analysis)
     segments = _build_segments(chart_data)
-    critical_zones = sum(1 for s in segments if s["status"] == "CRITICAL" and s["point_count"] >= 3)
+    critical_zones = sum(1 for s in segments if s["status"] == "NOT_PROTECTED" and s["point_count"] >= 3)
     worst_segment = max(
-        (s for s in segments if s["status"] == "CRITICAL"),
+        (s for s in segments if s["status"] == "NOT_PROTECTED"),
         key=lambda s: s["point_count"],
         default=None
     )
@@ -2190,18 +2558,19 @@ async def cp_analysis(
     fixed_segments = _compute_fixed_segments(chart_data, segment_size)
 
     # Manager overall status
+    nace_compliant = protected_pct >= 80
     if protected_pct >= 80:
         overall_status  = "GOOD"
-        manager_summary = f"الحماية الكاثودية تعمل بفاعلية. {protected_pct}% من النقاط محمية."
-        recommendation  = "الاستمرار في برنامج المتابعة الدورية."
+        manager_summary = f"NACE SP0169: الحماية الكاثودية فعالة — {protected_pct}% محمية، {marginal_pct}% هامشية، {not_protected_pct}% غير محمية."
+        recommendation  = "الاستمرار في برنامج المتابعة الدورية وفق جدول NACE SP0169."
     elif protected_pct >= 50:
         overall_status  = "WARNING"
-        manager_summary = f"الحماية الكاثودية جزئية. {protected_pct}% فقط من النقاط محمية وهناك {critical_zones} منطقة حرجة."
-        recommendation  = "مراجعة إعدادات نظام الحماية الكاثودية وزيادة التيار في المناطق الضعيفة."
+        manager_summary = f"NACE SP0169: حماية جزئية — {protected_pct}% محمية فقط، {not_protected_pct}% غير محمية، {critical_zones} منطقة حرجة."
+        recommendation  = "مراجعة إعدادات نظام الحماية الكاثودية وزيادة التيار في المناطق الهامشية وفق NACE SP0169."
     else:
         overall_status  = "CRITICAL"
-        manager_summary = f"الحماية الكاثودية غير كافية. {100 - protected_pct}% من النقاط غير محمية وهناك {critical_zones} منطقة حرجة تحتاج تدخلاً فورياً."
-        recommendation  = "إيقاف التشغيل في المقاطع الحرجة وفحص فوري لمنظومة الحماية الكاثودية وإعادة ضبطها."
+        manager_summary = f"NACE SP0169: حماية غير كافية — {not_protected_pct}% غير محمية، {critical_zones} منطقة حرجة تستوجب تدخلاً فورياً."
+        recommendation  = "تدخل فوري: فحص وإعادة ضبط منظومة الحماية الكاثودية بالكامل وفق معيار NACE SP0169."
 
     return {
         "session": {
@@ -2216,9 +2585,11 @@ async def cp_analysis(
         "stats": {
             "total_points":           total,
             "protected_count":        protected,
-            "weak_count":             weak,
-            "critical_count":         critical,
+            "marginal_count":         marginal,
+            "not_protected_count":    not_protected,
             "protected_pct":          protected_pct,
+            "marginal_pct":           marginal_pct,
+            "not_protected_pct":      not_protected_pct,
             "critical_zones":         critical_zones,
             "max_negative_potential": max_neg_potential,
             "avg_shift":              avg_shift,
@@ -2227,6 +2598,35 @@ async def cp_analysis(
                 "end":    worst_segment["end_distance"],
                 "length": worst_segment["point_count"],
             } if worst_segment else None,
+        },
+        "compliance_summary": {
+            "nace_standard":      "SP0169",
+            "compliant":          nace_compliant,
+            "protected_pct":      protected_pct,
+            "marginal_pct":       marginal_pct,
+            "not_protected_pct":  not_protected_pct,
+            "critical_zones":     critical_zones,
+            "notes": (
+                "مطابق لمعيار NACE SP0169 — يُوصى بالمتابعة الدورية"
+                if nace_compliant else
+                "غير مطابق لمعيار NACE SP0169 — يُوصى بإجراءات تصحيحية عاجلة"
+            ),
+        },
+        "data_quality": {
+            "confidence_score": round(
+                1.0 if total >= 200 else
+                0.8 if total >= 100 else
+                0.6 if total >= 50  else
+                0.4, 2
+            ),
+            "total_points":      total,
+            "missing_potential": sum(1 for p in chart_data if p["natural_potential"] is None),
+            "missing_shift":     sum(1 for p in chart_data if p["shift_value"]       is None),
+            "anomaly_count":     sum(
+                1 for p in chart_data
+                if p["natural_potential"] is not None
+                and (p["natural_potential"] > 500 or p["natural_potential"] < -5000)
+            ),
         },
         "overall_status":    overall_status,
         "manager_summary":   manager_summary,
@@ -2315,10 +2715,10 @@ async def cp_compare(
                 delta_potential = round(other["avg_potential"] - seg["avg_potential"], 1)
 
             # Protection change: was protected in A, not in B → loss
-            was_protected  = seg["classification"]   == "PROTECTED"
-            now_protected  = other["classification"] == "PROTECTED"
-            was_critical   = seg["classification"]   == "CRITICAL"
-            now_critical   = other["classification"] == "CRITICAL"
+            was_protected      = seg["classification"]   == "PROTECTED"
+            now_protected      = other["classification"] == "PROTECTED"
+            was_not_protected  = seg["classification"]   == "NOT_PROTECTED"
+            now_not_protected  = other["classification"] == "NOT_PROTECTED"
 
             change = "stable"
             if was_protected and not now_protected:
@@ -2330,9 +2730,9 @@ async def cp_compare(
                     "curr_class":      other["classification"],
                     "delta_potential": delta_potential,
                 })
-            elif not was_critical and now_critical:
-                change = "degraded_to_critical"
-            elif was_critical and not now_critical:
+            elif not was_not_protected and now_not_protected:
+                change = "degraded_to_not_protected"
+            elif was_not_protected and not now_not_protected:
                 change = "improved"
             elif delta_potential is not None and delta_potential <= -50:
                 change = "improved"
@@ -2376,7 +2776,7 @@ async def cp_compare(
             "np_b": best_b["natural_potential"] if best_b else None,
         })
 
-    # Prediction eligibility
+    # Prediction eligibility + degradation rate
     same_pipeline = (sess_a["pipeline_id"] == sess_b["pipeline_id"])
     prediction_eligible = same_pipeline
     prediction_note = (
@@ -2384,6 +2784,28 @@ async def cp_compare(
         if prediction_eligible else
         "التنبؤ يحتاج بيانات من أكثر من مسح زمني على نفس الخط"
     )
+
+    # Compute degradation_rate_mv_per_month if both sessions have dates
+    degradation_rate_mv_per_month = None
+    trend = "stable"
+    if sess_a["survey_date"] and sess_b["survey_date"] and prediction_eligible:
+        from datetime import date
+        d_a = sess_a["survey_date"]
+        d_b = sess_b["survey_date"]
+        months_apart = max(1, (d_b.year - d_a.year) * 12 + (d_b.month - d_a.month))
+        # Average delta across all matched segments
+        deltas = [c["delta_potential_mv"] for c in comparison if c["delta_potential_mv"] is not None]
+        if deltas:
+            avg_delta = sum(deltas) / len(deltas)
+            degradation_rate_mv_per_month = round(avg_delta / months_apart, 2)
+            if degradation_rate_mv_per_month >= 5:
+                trend = "improving"
+            elif degradation_rate_mv_per_month >= -5:
+                trend = "stable"
+            elif degradation_rate_mv_per_month >= -20:
+                trend = "degrading"
+            else:
+                trend = "critical_degradation"
 
     return {
         "session_a": {
@@ -2403,6 +2825,8 @@ async def cp_compare(
         "combined_chart": combined_chart,
         "prediction_eligible": prediction_eligible,
         "prediction_note": prediction_note,
+        "degradation_rate_mv_per_month": degradation_rate_mv_per_month,
+        "trend": trend,
         "segment_size_used": segment_size,
     }
 
