@@ -378,6 +378,54 @@ def estimate(
             else:
                 soil_moist = "جافة"
 
+    else:
+        # ── Proxy estimation for Libya / Tripoli region (no satellite data) ──
+        # Uses zone type + Libya climate context (arid coastal Mediterranean)
+        data_source = "تقدير جغرافي إقليمي — مناخ ليبيا الساحلي (غياب بيانات فضائية فعلية)"
+        confidence  = "منخفض"
+
+        # Vegetation proxy by zone (Libya urban areas have very low tree coverage)
+        _VEG_PCT = {
+            "dense_urban": 2.0, "urban": 4.0, "residential": 7.0,
+            "mixed": 9.0, "rural": 18.0, "coastal": 10.0,
+            "industrial": 3.0, "commercial": 5.0,
+        }
+        veg_pct = _VEG_PCT.get(zone, 5.0)
+        if veg_pct < 4:
+            veg_status = "متدهور جداً — أرض مبنية بكثافة، شبه منعدم النباتات"
+            heat_stress = "مرتفع"
+            fire_risk   = "منخفض"
+        elif veg_pct < 8:
+            veg_status = "منخفض — غطاء نباتي متفرق"
+            heat_stress = "متوسط"
+        else:
+            veg_status = "متوسط — بعض المساحات الخضراء"
+            heat_stress = "متوسط"
+
+        # Heat proxy — Tripoli coastal: ~37°C surface avg in summer, 28°C winter
+        # Use mid-year estimate (annual average surface ~ 33°C)
+        temp_c  = 33.0 + (2.0 if zone in ("dense_urban", "industrial") else 0.0)
+        heat_lvl = (
+            "حرارة مرتفعة جداً" if temp_c > 42 else
+            "حرارة مرتفعة"      if temp_c > 36 else
+            "معتدلة إلى مرتفعة" if temp_c > 30 else
+            "معتدلة"
+        )
+        if temp_c > 36:
+            heat_stress = "مرتفع"
+
+        # Soil moisture proxy — arid Libya, very dry
+        if zone == "coastal":
+            soil_moist = "شبه جافة — مع احتمال رطوبة ساحلية موسمية"
+        else:
+            soil_moist = "جافة جداً (مناخ قاحل — أقل من 200 مم/سنة)"
+
+        # Flood risk — assess by zone (low-lying coastal or dense urban drainage issues)
+        if zone in ("coastal", "dense_urban"):
+            flood_risk = "منخفض إلى متوسط — تجمع سيول عند الأمطار"
+        else:
+            flood_risk = "منخفض"
+
     return SpatialEstimate(
         area_m2=round(area, 1),
         area_hectares=round(area_ha, 2),

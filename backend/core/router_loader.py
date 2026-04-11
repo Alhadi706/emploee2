@@ -153,6 +153,27 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "description": "Phase S11 - Human Arabic spatial report: buildings, trees, roads, environment"
         },
         {
+            "name": "Smart Areas (S12)",
+            "import_path": "gis_satellite.smart_area_api",
+            "router_var": "smart_area_router",
+            "prefix": "",
+            "description": "Phase S12 - Save/load named areas for reuse and simulation"
+        },
+        {
+            "name": "Temporal Analysis (S12)",
+            "import_path": "gis_satellite.temporal_api",
+            "router_var": "temporal_router",
+            "prefix": "",
+            "description": "Phase S12 - Year comparison and time-series trend analysis"
+        },
+        {
+            "name": "Future Simulation (S12)",
+            "import_path": "gis_satellite.simulation_api",
+            "router_var": "simulation_router",
+            "prefix": "",
+            "description": "Phase S12 - Future state prediction and decision tracking"
+        },
+        {
             "name": "GIS Analysis Routes",
             "import_path": "gis.analysis_routes",
             "router_var": "router",
