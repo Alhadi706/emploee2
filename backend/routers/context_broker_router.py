@@ -1,3 +1,4 @@
+import os
 """
 context_broker_router.py
 ========================
@@ -33,7 +34,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
-from fastapi import APIRouter, Body, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Header, HTTPException, Path, Query, Request
 
 log = logging.getLogger(__name__)
 
@@ -41,12 +42,9 @@ router = APIRouter(prefix="/api/v1/context-broker", tags=["Context Broker S9"])
 
 # ─── DB helper ────────────────────────────────────────────────────────────────
 
-async def _conn() -> asyncpg.Connection:
-    return await asyncpg.connect(
-        host="localhost", port=5433,
-        user="digital", password="DigitalPass2026!",
-        database="digital_employees",
-    )
+async def _get_conn(request: Request):
+    """Acquire a connection from the app-level pool."""
+    return request.app.state.pool.acquire()
 
 # ─── Geometry helpers (pure Python) ───────────────────────────────────────────
 
@@ -568,6 +566,7 @@ def _assemble_brain_ready(
 
 @router.post("/request")
 async def context_request(
+    request: Request,
     body: dict = Body(...),
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
 ):
@@ -609,8 +608,7 @@ async def context_request(
     geom_summary = _geometry_summary(coords) if coords else None
 
     # ── Scene resolution ──────────────────────────────────────────────────
-    conn = await _conn()
-    try:
+    async with await _get_conn(request) as conn:
         if fixed_uid:
             scene_row = await conn.fetchrow(
                 "SELECT scene_uid, acquisition_date, is_simulated, cloud_cover_pct AS cloud_coverage FROM satellite_intelligence.scenes WHERE scene_uid=$1",
@@ -689,8 +687,7 @@ async def context_request(
             "confidence_and_limitations": conf,
             "brain_ready":              brain,
         }
-    finally:
-        await conn.close()
+
 
 # ─── Scene-anchored context ────────────────────────────────────────────────────
 
@@ -708,7 +705,7 @@ async def scene_context(
     body = {"request_type": "get_scene_context", "scene_uid": scene_uid}
     if group_list:
         body["context_groups"] = group_list
-    return await context_request(body)
+    return await context_request(request, body)
 
 # ─── Available context groups ──────────────────────────────────────────────────
 

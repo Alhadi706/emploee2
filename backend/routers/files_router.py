@@ -46,7 +46,7 @@ DB_CONFIG = {
     'port': 5433,
     'database': 'digital_employees',
     'user': 'digital',
-    'password': 'DigitalPass2026!'
+    "password": os.getenv("DB_PASSWORD", "")
 }
 
 def get_db_connection():

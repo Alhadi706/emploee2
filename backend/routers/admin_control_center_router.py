@@ -38,7 +38,7 @@ DB_CONFIG = {
     "port": int(os.getenv("DB_PORT", 5433)),
     "database": os.getenv("DB_NAME", "digital_employees"),
     "user": os.getenv("DB_USER", "digital"),
-    "password": os.getenv("DB_PASSWORD", "DigitalPass2026!")
+    "password": os.getenv("DB_PASSWORD", "")
 }
 
 # Encryption key for sensitive data (should be in env)

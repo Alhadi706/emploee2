@@ -106,7 +106,7 @@ DB_CONFIG = {
     'port': int(os.getenv('DB_PORT', '5432')),
     'database': os.getenv('DB_NAME', 'digital_employees'),
     'user': os.getenv('DB_USER', 'digital'),
-    'password': os.getenv('DATABASE_PASSWORD', 'DigitalPass2026!')
+    'password': os.getenv('DATABASE_PASSWORD', '')
 }
 
 ASSET_DB_CONFIG = {

@@ -1,3 +1,4 @@
+import os
 """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 🤖 HYBRID AI ROUTER - الراوتر الذكي الموحد
@@ -386,7 +387,7 @@ async def save_conversation(
             host="localhost",
             port=5433,
             user="digital",
-            password="DigitalPass2026!",
+            password=os.getenv("DB_PASSWORD", ""),
             database="digital_employees"
         )
         

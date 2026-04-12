@@ -1,3 +1,4 @@
+import os
 """
 GIS Professional API Router
 ============================
@@ -22,7 +23,7 @@ async def get_db_pool():
     global _pool
     if not _pool:
         _pool = await asyncpg.create_pool(
-            "postgresql://digital:DigitalPass2026!@localhost:5433/digital_employees",
+            "postgresql://digital:{os.getenv("DB_PASSWORD", "")}@localhost:5433/digital_employees",
             min_size=2,
             max_size=10
         )

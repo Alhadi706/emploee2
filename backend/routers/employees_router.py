@@ -1,3 +1,4 @@
+import os
 from fastapi import APIRouter, Depends, HTTPException, Header
 from typing import Optional, List
 import asyncpg
@@ -13,7 +14,7 @@ async def get_db_connection():
         host="localhost",
         port=5433,
         user="digital",
-        password="DigitalPass2026!",
+        password=os.getenv("DB_PASSWORD", ""),
         database="digital_employees"
     )
 

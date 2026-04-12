@@ -1,3 +1,4 @@
+import os
 """
 Environmental Context API Router
 Phase 14 - NASA Environmental Data Integration
@@ -65,7 +66,7 @@ DB_CONFIG = {
     'host': 'localhost',  # Changed from 'postgres' for local testing
     'database': 'digital_employees',
     'user': 'digital',
-    'password': 'DigitalPass2026!',
+    "password": os.getenv("DB_PASSWORD", ""),
     'port': 5432
 }
 

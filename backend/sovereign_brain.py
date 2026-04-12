@@ -1,14 +1,31 @@
-"""Sovereign Brain adapter.
+"""Sovereign Brain — routes to ai_orchestrator.AIOrchestrator (the real brain).
 
-This project historically routed questions through `response_orchestrator.generate_smart_answer`.
-Audit requirement: GIS Chat must call `answer_question()` and include KMZ/KML metadata context.
-
-This module provides a stable entrypoint without changing orchestrator behavior.
+Replaces the legacy response_orchestrator (which no longer exists) with
+a direct call to the actual orchestration layer.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+_orchestrator = None
+
+
+def _get_orchestrator(db_pool=None):
+    global _orchestrator
+    if _orchestrator is None:
+        try:
+            from ai_orchestrator.ai_orchestrator import AIOrchestrator
+            _orchestrator = AIOrchestrator(db_pool=db_pool)
+            logger.info("✅ Sovereign Brain: AIOrchestrator initialized")
+        except Exception as e:
+            logger.error(f"❌ Sovereign Brain: Failed to init AIOrchestrator: {e}")
+            return None
+    return _orchestrator
 
 
 def answer_question(
@@ -17,48 +34,36 @@ def answer_question(
     user_id: str,
     employee_type: str = "generic",
     context: Optional[Dict[str, Any]] = None,
+    db_pool=None,
 ) -> Dict[str, Any]:
-    from main_helpers import USER_DATA_CONTEXT, USER_DATASETS, DEBUG_LAST_UPLOAD
-    from response_orchestrator import generate_smart_answer
+    orch = _get_orchestrator(db_pool)
+    if orch is None:
+        return {
+            "success": False,
+            "answer": "Brain initialization failed — orchestrator unavailable.",
+            "error": {"code": "BRAIN_INIT_FAILED", "message": "AIOrchestrator could not be loaded"},
+        }
 
     full_context: Dict[str, Any] = dict(context or {})
 
-    upload_summary = USER_DATA_CONTEXT.get(str(user_id))
-    if upload_summary:
-        full_context.setdefault("upload_summary", upload_summary)
-        full_context.setdefault("has_recent_data", True)
-
-    # Add structured latest dataset metadata (including KMZ/KML metadata) if available.
-    latest_dataset = None
-    history = USER_DATASETS.get(str(user_id)) or []
-    if history:
-        ds = history[-1] or {}
-        md = (ds.get("metadata") or {})
-        latest_dataset = {
-            "dataset_id": ds.get("dataset_id"),
-            "filename": ds.get("filename"),
-            "count": ds.get("count"),
-            "project_category": ds.get("project_category"),
-            "tags": ds.get("tags"),
-            "kml_metadata": md.get("kml_metadata"),
-            "kmz_metadata": (md.get("kml_metadata") or {}).get("kmz"),
-            "geojson_metrics": md.get("geojson_metrics"),
-            "file_path": ds.get("file_path"),
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                future = pool.submit(
+                    asyncio.run,
+                    orch.process(question, str(user_id), full_context)
+                )
+                return future.result(timeout=30)
+        else:
+            return loop.run_until_complete(
+                orch.process(question, str(user_id), full_context)
+            )
+    except Exception as e:
+        logger.error(f"❌ Sovereign Brain: answer_question failed: {e}")
+        return {
+            "success": False,
+            "answer": None,
+            "error": {"code": "BRAIN_EXECUTION_ERROR", "message": str(e)},
         }
-
-    if latest_dataset:
-        full_context.setdefault("latest_dataset", latest_dataset)
-
-    last_upload = DEBUG_LAST_UPLOAD.get(str(user_id))
-    if last_upload:
-        full_context.setdefault("last_upload", last_upload)
-
-    return generate_smart_answer(
-        question=question,
-        user_id=str(user_id),
-        brain_decision={},
-        registry_status={},
-        spatial_result=None,
-        decision_result=None,
-        context=full_context,
-    )

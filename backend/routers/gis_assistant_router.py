@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """
 GIS Assistant Router
@@ -42,7 +43,7 @@ DB_CONFIG = {
     'port': 5432,
     'database': 'digital_employees',
     'user': 'digital',
-    'password': 'DigitalPass2026!'
+    "password": os.getenv("DB_PASSWORD", "")
 }
 
 router = APIRouter(

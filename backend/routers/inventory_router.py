@@ -1,3 +1,4 @@
+import os
 """
 Inventory Router — PHASE INVENTORY-01
 ======================================
@@ -25,7 +26,7 @@ CANONICAL_TENANT = "aaaaaaaa-0000-4000-a000-000000000001"
 async def _conn():
     return await asyncpg.connect(
         host="localhost", port=5433,
-        user="digital", password="DigitalPass2026!",
+        user="digital", password=os.getenv("DB_PASSWORD", ""),
         database="digital_employees",
     )
 
