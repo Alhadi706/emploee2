@@ -9,7 +9,7 @@ from typing import Optional
 import asyncpg
 from datetime import datetime, timezone
 
-DB_DSN = "postgresql://digital:{os.getenv("DB_PASSWORD", "")}@localhost:5433/digital_employees"
+DB_DSN = f"postgresql://digital:{os.getenv('DB_PASSWORD', '')}@localhost:5433/digital_employees"
 TENANT_DEFAULT = "aaaaaaaa-0000-4000-a000-000000000001"
 
 router = APIRouter(prefix="/api/v1/integration", tags=["Platform Integration"])

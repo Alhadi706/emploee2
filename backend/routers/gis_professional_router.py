@@ -23,7 +23,7 @@ async def get_db_pool():
     global _pool
     if not _pool:
         _pool = await asyncpg.create_pool(
-            "postgresql://digital:{os.getenv("DB_PASSWORD", "")}@localhost:5433/digital_employees",
+            f"postgresql://digital:{os.getenv('DB_PASSWORD', '')}@localhost:5433/digital_employees",
             min_size=2,
             max_size=10
         )

@@ -12,7 +12,7 @@ from datetime import datetime
 
 router = APIRouter(prefix="/api/v1/approval", tags=["approval-workflow"])
 
-DB_DSN = "postgresql://digital:{os.getenv("DB_PASSWORD", "")}@localhost:5433/digital_employees"
+DB_DSN = f"postgresql://digital:{os.getenv('DB_PASSWORD', '')}@localhost:5433/digital_employees"
 
 _DEFAULT_TEMPLATES = {
     "purchase_request": [
