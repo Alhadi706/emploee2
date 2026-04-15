@@ -177,6 +177,52 @@ class ToolRegistry:
             },
             keywords=["جدولة", "schedule", "صيانة دورية", "preventive"]
         ))
+
+        self.register(Tool(
+            name="query_maintenance",
+            category=ToolCategory.MAINTENANCE,
+            description="استعلام أوامر الصيانة الفعلية من جداول work_orders",
+            parameters={
+                "query_type": {"type": "string", "optional": True, "default": "count"},
+                "project_id": {"type": "string", "optional": True},
+                "tenant_id": {"type": "string", "optional": True}
+            },
+            keywords=["أوامر صيانة", "work orders", "maintenance orders", "هل هناك صيانة"]
+        ))
+
+        self.register(Tool(
+            name="query_finance",
+            category=ToolCategory.DATA_QUERY,
+            description="استعلام الميزانيات من finance_core.budgets",
+            parameters={
+                "query_type": {"type": "string", "optional": True, "default": "budget_summary"},
+                "project_id": {"type": "string", "optional": True},
+                "tenant_id": {"type": "string", "optional": True}
+            },
+            keywords=["ميزانية", "مالية", "budget", "expenses"]
+        ))
+
+        self.register(Tool(
+            name="query_correspondence",
+            category=ToolCategory.DATA_QUERY,
+            description="استعلام المراسلات (وارد/صادر) من admin_core",
+            parameters={
+                "query_type": {"type": "string", "optional": True, "default": "count"},
+                "tenant_id": {"type": "string", "optional": True}
+            },
+            keywords=["مراسلات", "وارد", "صادر", "correspondence", "letters"]
+        ))
+
+        self.register(Tool(
+            name="query_operations",
+            category=ToolCategory.DATA_QUERY,
+            description="استعلام ملخص العمليات (الأصول + أوامر الصيانة)",
+            parameters={
+                "query_type": {"type": "string", "optional": True, "default": "summary"},
+                "tenant_id": {"type": "string", "optional": True}
+            },
+            keywords=["عمليات", "operations", "kpi", "مؤشرات"]
+        ))
         
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # GIS & SPATIAL ANALYSIS TOOLS

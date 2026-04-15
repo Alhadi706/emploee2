@@ -818,7 +818,7 @@ async def create_layer(layer: LayerBase):
 
 @router.get("/assets")
 async def get_assets(
-    projectId: str,
+    projectId: Optional[str] = None,
     siteId: Optional[str] = None,
     layerId: Optional[str] = None,
     page: int = 1,
@@ -827,9 +827,13 @@ async def get_assets(
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
-        # Build strict filter: project required, site optional, layer optional
-        conditions = ["l.project_id = $1", "a.deleted_at IS NULL"]
-        params: list = [int(projectId)]
+        # Build filter: project optional, site optional, layer optional
+        conditions = ["a.deleted_at IS NULL"]
+        params: list = []
+
+        if projectId and projectId.strip():
+            params.append(int(projectId))
+            conditions.append(f"l.project_id = ${len(params)}")
 
         if siteId and siteId.isdigit():
             params.append(int(siteId))

@@ -75,6 +75,7 @@ engines, engine_flags = load_engines()
 # Extract commonly used engine functions (for backward compatibility)
 get_event_bus = engines.get('get_event_bus')
 get_monitoring_engine = engines.get('get_monitoring_engine')
+initialize_interaction_gateway = engines.get('initialize_interaction_gateway')
 get_interaction_gateway = engines.get('get_interaction_gateway')
 
 # Extract availability flags (for backward compatibility)
@@ -127,6 +128,31 @@ from routers.hybrid_ai_router import router as hybrid_ai_router, initialize_hybr
 app.include_router(hybrid_ai_router)
 print("✅ Hybrid AI Router loaded (SQL Engine + LLM Manager + Report Generator)")
 
+# ─── LEGACY BRAIN GUARD ──────────────────────────────────────────────────────
+# DEPRECATED: brain_direct.py يستخدم كلمات مفتاحية ثابتة للرد على الأسئلة.
+# تم إيقافه ونقله إلى backend/legacy/brain_direct.py.
+# المحرك الجديد يعمل عبر ai_orchestrator/ + brain_gateway_internal.
+# لتمكين المحرك القديم مؤقتاً (للطوارئ فقط): USE_LEGACY_BRAIN=true في .env
+# ─────────────────────────────────────────────────────────────────────────────
+_USE_LEGACY_BRAIN = os.getenv("USE_LEGACY_BRAIN", "false").lower() == "true"
+if _USE_LEGACY_BRAIN:
+    try:
+        from brain_direct import router as brain_direct_router
+        app.include_router(brain_direct_router)
+        print("⚠️  [LEGACY] Brain Direct router loaded — DEPRECATED, use brain_v2 instead")
+    except Exception as _bd_err:
+        print(f"⚠️  [LEGACY] Brain Direct router failed to load: {_bd_err}")
+else:
+    print("✅ Brain Direct (legacy) — DISABLED (USE_LEGACY_BRAIN=false)")
+
+# Mount Brain V2 Router (Clean architecture, replaces brain_direct)
+try:
+    from brain_v2.channels.rest_api import router as brain_v2_router
+    app.include_router(brain_v2_router)
+    print("✅ Brain V2 router loaded (POST /api/v1/brain-v2)")
+except Exception as _bv2_err:
+    print(f"⚠️  Brain V2 router failed to load: {_bv2_err}")
+
 # Mount AI-Map Communication (Real-time AI ↔ Map)
 from ai_map_communication import router as map_comm_router
 app.include_router(map_comm_router)
@@ -144,6 +170,10 @@ app.include_router(files_router)
 from routers.erp_spatial_router import router as erp_spatial_router
 app.include_router(erp_spatial_router)
 print("✅ ERP-GIS Spatial Integration router loaded")
+
+from routers.spatial_entity_router import router as spatial_entity_router
+app.include_router(spatial_entity_router)
+print("✅ Unified Spatial Entity router loaded")
 
 # Mount Employees Router (HR Management)
 from routers.employees_router import router as employees_router
@@ -274,6 +304,14 @@ try:
 except Exception as e:
     print(f"⚠️ Context Broker router not loaded: {e}")
 
+# Mount Corridors Router (PHASE S12 — Infrastructure Corridor Management)
+try:
+    from routers.corridors_router import router as corridors_router
+    app.include_router(corridors_router)
+    print("✅ Corridors S12 router loaded (/api/v1/corridors)")
+except Exception as e:
+    print(f"⚠️ Corridors router not loaded: {e}")
+
 # Set system state for health check endpoints
 try:
     from routers.core_router import set_system_state
@@ -316,6 +354,16 @@ async def startup_event():
             print("  ✓ Connection pool for tenant middleware initialized")
         except Exception as pool_err:
             print(f"  ❌ Connection pool initialization failed: {pool_err}")
+
+    # Bootstrap Corridors S12 schema
+    try:
+        import db as _db_mod
+        from routers.corridors_router import ensure_schema
+        _corridors_pool = _db_mod.get_pool()
+        await ensure_schema(_corridors_pool)
+        print("  ✓ Corridors S12 schema bootstrapped")
+    except Exception as cs_err:
+        print(f"  ⚠️ Corridors schema bootstrap skipped: {cs_err}")
     
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # MONITORING ENGINE INITIALIZATION
@@ -337,9 +385,24 @@ async def startup_event():
     if CHANNELS_GATEWAY_AVAILABLE:
         try:
             print("💬 Starting channels gateway...")
-            gateway = get_interaction_gateway()
-            gateway.start_background_tasks()
-            print("  ✓ Channels gateway started")
+            from startup.channel_gateway_runtime import bootstrap_official_channel_gateway
+
+            gateway = await bootstrap_official_channel_gateway(
+                initialize_interaction_gateway=initialize_interaction_gateway,
+                get_interaction_gateway=get_interaction_gateway,
+                db_pool_module=db_pool if POOL_AVAILABLE else None,
+                TelegramAdapter=engines.get('TelegramAdapter'),
+                WhatsAppAdapter=engines.get('WhatsAppAdapter'),
+                WebChatAdapter=engines.get('WebChatAdapter'),
+                MobileAdapter=engines.get('MobileAdapter'),
+                VoiceAdapter=engines.get('VoiceAdapter'),
+                SMSAdapter=engines.get('SMSAdapter'),
+            )
+            if gateway is not None:
+                app.state.interaction_gateway = gateway
+                print("  ✓ Channels gateway started")
+            else:
+                print("  ⚠️ Channels gateway unavailable")
         except Exception as gw_err:
             print(f"  ⚠️ Gateway startup failed: {gw_err}")
     
@@ -458,9 +521,15 @@ async def shutdown_event():
     # Stop channels gateway
     if CHANNELS_GATEWAY_AVAILABLE:
         try:
-            gateway = get_interaction_gateway()
-            gateway.stop_background_tasks()
-            print("  ✓ Channels gateway stopped")
+            gateway = getattr(app.state, 'interaction_gateway', None)
+            if gateway is None and get_interaction_gateway:
+                gateway = get_interaction_gateway()
+
+            if gateway is not None:
+                gateway.stop_background_tasks()
+                print("  ✓ Channels gateway stopped")
+            else:
+                print("  ⏭️  Channels gateway was not initialized")
         except Exception as e:
             print(f"  ⚠️ Gateway shutdown error: {e}")
     

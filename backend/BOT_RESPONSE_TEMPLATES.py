@@ -1,6 +1,9 @@
 """
+⛔ DEPRECATED [2026-04-14] — BOT_RESPONSE_TEMPLATES.py
+مؤرشَف في: backend/legacy/deprecated_brains/BOT_RESPONSE_TEMPLATES.py.deprecated
+لا يُستخدم في أي كود إنتاجي نشط.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🔥 PHASE 10: BOT RESPONSE TEMPLATES
+🔥 PHASE 10: BOT RESPONSE TEMPLATES [LEGACY]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Copy-paste ready templates for command_router.py

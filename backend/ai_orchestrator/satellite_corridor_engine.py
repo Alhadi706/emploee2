@@ -62,6 +62,37 @@ EPOCH_WINDOWS = {
     "2024": ("2024-01-01", "2024-12-31"),
 }
 
+# Sentinel-2 L2A availability bounds
+S2_FIRST_YEAR = 2015
+S2_LAST_YEAR  = 2025
+
+
+def generate_epoch_windows(
+    year_from: int,
+    year_to: int,
+    max_epochs: int = 6,
+) -> Dict[str, Tuple[str, str]]:
+    """
+    Generate strategic epoch windows within a user-selected year range.
+    Sentinel-2 L2A is available from 2015 onwards.
+    Picks at most max_epochs years, evenly spaced, always beginning and ending
+    at the user-requested years.
+    """
+    yf = max(S2_FIRST_YEAR, min(year_from, S2_LAST_YEAR))
+    yt = max(yf, min(year_to, S2_LAST_YEAR))
+    span = yt - yf
+    if span == 0:
+        return {str(yf): (f"{yf}-01-01", f"{yf}-12-31")}
+    count = min(max_epochs, span + 1)
+    if count <= 1:
+        return {str(yf): (f"{yf}-01-01", f"{yf}-12-31")}
+    step = span / (count - 1)
+    years = sorted(set(round(yf + i * step) for i in range(count)))
+    if yt not in years:
+        years[-1] = yt
+    years = sorted(set(years))[:max_epochs]
+    return {str(y): (f"{y}-01-01", f"{y}-12-31") for y in years}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Data structures
 # ─────────────────────────────────────────────────────────────────────────────
@@ -184,6 +215,77 @@ def bbox_area_km2(bbox: Tuple[float, float, float, float]) -> float:
     km_per_deg_lat = 111.32
     km_per_deg_lon = 111.32 * math.cos(math.radians(lat_c))
     return (lon_max - lon_min) * km_per_deg_lon * (lat_max - lat_min) * km_per_deg_lat
+
+
+def segment_corridor_coords(
+    coords: List[Tuple[float, float]],
+    buffer_m: float,
+    max_area_km2: float = 400.0,
+    overlap: int = 1,
+) -> List[List[Tuple[float, float]]]:
+    """
+    S12.2 — Split a long corridor into overlapping sectors so each sector's
+    buffered bbox stays under max_area_km2.
+
+    Args:
+        coords:       full corridor (lon, lat) list
+        buffer_m:     buffer in metres (same for all sectors)
+        max_area_km2: target maximum area per sector (default 400 km² — keeps
+                      comfortably under the 500 km² engine limit)
+        overlap:      number of shared coordinate-points between adjacent sectors
+                      to avoid gap artefacts at sector boundaries
+
+    Returns:
+        List of coordinate-lists (one per sector). Each list has ≥ 2 points.
+    """
+    if len(coords) < 2:
+        return [coords]
+
+    # Try full corridor first
+    try:
+        full_bbox = extract_corridor_bbox(coords, buffer_m)
+        if bbox_area_km2(full_bbox) <= max_area_km2:
+            return [coords]                    # already fits — no segmentation
+    except Exception:
+        pass                                   # fall through to segmentation
+
+    # Binary-search the best segment size (number of consecutive points per sector)
+    n = len(coords)
+    seg_size = max(2, n // 2)
+
+    for _ in range(20):                        # up to 20 bisection steps
+        seg_size = max(2, seg_size)
+        fits = True
+        for start in range(0, n, max(1, seg_size - overlap)):
+            end = min(n, start + seg_size)
+            chunk = coords[start:end]
+            if len(chunk) < 2:
+                continue
+            try:
+                b = extract_corridor_bbox(chunk, buffer_m)
+                if bbox_area_km2(b) > max_area_km2:
+                    fits = False
+                    break
+            except Exception:
+                fits = False
+                break
+        if fits:
+            break
+        seg_size = max(2, seg_size // 2)
+
+    # Build segments with overlap
+    segments: List[List[Tuple[float, float]]] = []
+    step = max(1, seg_size - overlap)
+    for start in range(0, n, step):
+        end = min(n, start + seg_size)
+        chunk = coords[start:end]
+        if len(chunk) < 2:
+            continue
+        segments.append(chunk)
+        if end >= n:
+            break
+
+    return segments if segments else [coords]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -403,6 +505,95 @@ def build_map_actions(
 # Main engine
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _build_temporal_narrative(
+    changes: List[CorridorChange],
+    epochs: List[SatelliteEpoch],
+) -> List[Dict]:
+    """
+    Build a timeline-oriented narrative from detected changes.
+    Only makes claims supported by actual epoch comparisons.
+    Uses approximate / non-committal wording where temporal resolution is limited.
+    """
+    if not epochs:
+        return []
+
+    narrative: List[Dict] = []
+    real_changes = [c for c in changes if c.change_type != "no_significant_change"]
+
+    type_label_map = {
+        "vegetation_loss":    "فقدان غطاء نباتي (إجهاد بيئي)",
+        "water_expansion":    "اتساع مائي غير مبرر — احتمال تسرب",
+        "ground_disturbance": "اضطراب أرضي / نشاط بشري محتمل",
+    }
+
+    if not real_changes:
+        narrative.append({
+            "period":     f"{epochs[0].year}–{epochs[-1].year}",
+            "event":      "لا تغييرات جوهرية مرصودة",
+            "confidence": epochs[-1].confidence if epochs else "low",
+            "detail":     f"تمت مقارنة {len(epochs)} حقبة — لا إشارات تتجاوز حدود الكشف.",
+            "icon":       "stable",
+        })
+        return narrative
+
+    # First observed change
+    first = real_changes[0]
+    narrative.append({
+        "period":     f"{first.epoch_from}–{first.epoch_to}",
+        "event":      f"أول رصد لـ{type_label_map.get(first.change_type, first.change_type)}",
+        "confidence": first.confidence,
+        "detail":     f"تغيّر بمقدار تقريبي {first.magnitude:.1f} نقطة مئوية. الثقة: {first.confidence}.",
+        "icon":       "start",
+    })
+
+    # Intermediate changes
+    for ch in real_changes[1:-1]:
+        narrative.append({
+            "period":     f"{ch.epoch_from}–{ch.epoch_to}",
+            "event":      f"استمرار / تطور: {type_label_map.get(ch.change_type, ch.change_type)}",
+            "confidence": ch.confidence,
+            "detail":     f"مقدار تقريبي {ch.magnitude:.1f} نقطة مئوية. الثقة: {ch.confidence}.",
+            "icon":       "mid",
+        })
+
+    # Trend assessment (requires ≥ 2 real changes)
+    if len(real_changes) >= 2:
+        first_mag = real_changes[0].magnitude
+        last_mag  = real_changes[-1].magnitude
+        last_ch   = real_changes[-1]
+        if last_mag > first_mag * 1.4:
+            trend_event = "الظاهرة في تزايد واضح"
+            trend_icon  = "rising"
+        elif last_mag < first_mag * 0.6:
+            trend_event = "الظاهرة في تراجع"
+            trend_icon  = "falling"
+        else:
+            trend_event = "الظاهرة مستقرة نسبياً"
+            trend_icon  = "stable"
+        narrative.append({
+            "period":     f"{last_ch.epoch_from}–{last_ch.epoch_to}",
+            "event":      trend_event,
+            "confidence": last_ch.confidence,
+            "detail":     f"تغيّر من {first_mag:.1f} إلى {last_mag:.1f} نقطة مئوية عبر الفترة الكاملة.",
+            "icon":       trend_icon,
+        })
+
+    # Current state summary
+    le = epochs[-1]
+    narrative.append({
+        "period":     le.year,
+        "event":      "الوضع الراهن (آخر صورة متاحة)",
+        "confidence": le.confidence,
+        "detail":     (
+            f"صورة {le.date} — سحب {le.cloud_cover:.1f}% — "
+            f"نباتي {le.vegetation:.1f}% | عارٍ {le.not_vegetated:.1f}% | ماء {le.water:.1f}%"
+        ),
+        "icon": "current",
+    })
+
+    return narrative
+
+
 class SatelliteCorridorEngine:
     """
     SAT-1: Grounded, corridor-based, historical change detection.
@@ -422,6 +613,8 @@ class SatelliteCorridorEngine:
         bbox:       Optional[Tuple[float, float, float, float]] = None,
         buffer_m:   float = 50.0,
         years:      Optional[List[str]] = None,
+        year_from:  Optional[int] = None,   # S12.1: dynamic time-range selection
+        year_to:    Optional[int] = None,   # S12.1: dynamic time-range selection
         tenant_id:  Optional[str] = None,
         project_id: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -456,16 +649,39 @@ class SatelliteCorridorEngine:
             ]
 
         area_km2 = bbox_area_km2(bbox)
+        # S12.2: soft limit — large corridors handled by auto-segmentation in the router
         if area_km2 > 500:
-            return self._error(
-                f"نطاق البحث كبير جداً ({area_km2:.0f} km²). الحد الأقصى 500 km²."
-            )
+            return {
+                "success":            False,
+                "needs_segmentation": True,
+                "grounded":           True,
+                "source":             "satellite_corridor_engine",
+                "satellite_analysis": None,
+                "map_actions":        [],
+                "data":               {},
+                "area_km2":           round(area_km2, 2),
+                "error": (
+                    f"نطاق التحليل كبير ({area_km2:.0f} km² > 500 km² للحقبة الواحدة). "
+                    f"سيتم تقسيم الممر تلقائياً."
+                ),
+                "metadata": {"area_km2": round(area_km2, 2)},
+            }
 
         logger.info(f"[SAT-1] bbox={bbox} area={area_km2:.2f}km² buffer={buffer_m}m")
 
         # ── 2. Select epoch years ────────────────────────────────────────
-        year_list = years or list(EPOCH_WINDOWS.keys())
-        windows   = {y: EPOCH_WINDOWS[y] for y in year_list if y in EPOCH_WINDOWS}
+        if year_from is not None and year_to is not None:
+            # S12.1: user-selected dynamic time range
+            windows = generate_epoch_windows(year_from, year_to)
+        elif years:
+            windows = {
+                y: EPOCH_WINDOWS.get(y, (f"{y}-01-01", f"{y}-12-31"))
+                for y in years
+            }
+            if not windows:
+                windows = EPOCH_WINDOWS
+        else:
+            windows = EPOCH_WINDOWS
         if not windows:
             return self._error("لم يتم تحديد سنوات صالحة للتحليل")
 
@@ -522,7 +738,24 @@ class SatelliteCorridorEngine:
 
         changes_detected = len(zones) > 0
 
-        # ── 6. Collect basis ─────────────────────────────────────────────
+        # ── 6. Coverage quality ──────────────────────────────────────────
+        available_count = len(epochs)
+        requested_count = len(windows)
+        if requested_count == 0:
+            coverage_quality = "unknown"
+        elif available_count >= requested_count:
+            coverage_quality = "full"
+        elif available_count >= max(1, requested_count * 0.67):
+            coverage_quality = "good"
+        elif available_count >= max(1, requested_count * 0.34):
+            coverage_quality = "partial"
+        else:
+            coverage_quality = "sparse"
+
+        # ── 7. Temporal narrative ─────────────────────────────────────────
+        temporal_narrative = _build_temporal_narrative(changes, epochs)
+
+        # ── 8. Collect basis ─────────────────────────────────────────────
         basis: List[str] = [
             f"مصدر البيانات: Sentinel-2 L2A (Copernicus STAC)",
             f"نطاق التحليل: {area_km2:.2f} km² — bbox {bbox}",
@@ -556,7 +789,11 @@ class SatelliteCorridorEngine:
                 "corridor_area_km2": round(area_km2, 3),
                 "corridor_bbox": list(bbox),
                 "buffer_m": buffer_m,
+                "coverage_quality": coverage_quality,
+                "year_from": year_from,
+                "year_to":   year_to,
             },
+            "temporal_narrative": temporal_narrative,
             "map_actions": map_actions,
             "data": {
                 "changes_detected": changes_detected,

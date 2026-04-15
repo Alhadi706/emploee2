@@ -223,19 +223,25 @@ class ResponseSynthesizer:
           no_data     — True إذا لم تُعد صفوف
         """
         data = tool_data.get("data", {}) or {}
+        if isinstance(data, dict) and "query_result" in data:
+            # execution_engine wraps single-tool results under query_result
+            qr = data.get("query_result")
+            if isinstance(qr, (dict, list)):
+                data = qr
         success = tool_data.get("success", True)
         source = tool_data.get("method") or tool_data.get("source") or "db"
 
         # ── كشف الحاوية الرئيسية ──────────────────────────────────────
         # قد تكون البيانات في data["data"] أو data["projects"] أو data["employees"]
         _LIST_KEYS = ("data", "projects", "employees", "assets", "features",
-                      "records", "rows", "results")
+                      "records", "rows", "results", "items")
         items: list = []
         target = "unknown"
 
         if isinstance(data, list):
             items = data
         elif isinstance(data, dict):
+            _derived_count = None
             for k in _LIST_KEYS:
                 if isinstance(data.get(k), list):
                     items = data[k]
@@ -245,25 +251,78 @@ class ResponseSynthesizer:
             _multi_keys = [k for k in data if k.startswith("result_")]
             if _multi_keys and not items:
                 merged: list = []
+                multi_count_total = 0
                 for mk in sorted(_multi_keys):
                     sub = data[mk]
                     if isinstance(sub, dict):
                         sub_items = sub.get("data") or sub.get("projects") or sub.get("employees") or []
                         if isinstance(sub_items, list):
                             merged.extend(sub_items)
+                        # count-only sub-result support
+                        if isinstance(sub.get("count"), (int, float)):
+                            multi_count_total += int(sub.get("count") or 0)
+                        elif isinstance(sub.get("data"), dict) and isinstance(sub.get("data", {}).get("count"), (int, float)):
+                            multi_count_total += int(sub.get("data", {}).get("count") or 0)
                 items = merged
                 target = "multi"
+                if multi_count_total > 0 or any(
+                    isinstance(data.get(mk), dict) and ("count" in data.get(mk, {}) or "data" in data.get(mk, {}))
+                    for mk in _multi_keys
+                ):
+                    _derived_count = multi_count_total
+            # step_* result wrapping from _execute_single (e.g. step_get_all_employees)
+            if not items:
+                for k, v in data.items():
+                    if k.startswith("step_"):
+                        if isinstance(v, list):
+                            items = v
+                            target = k.replace("step_", "")
+                            break
+                        elif isinstance(v, dict):
+                            for sk in _LIST_KEYS:
+                                if isinstance(v.get(sk), list) and v[sk]:
+                                    items = v[sk]
+                                    target = sk
+                                    break
+                            if not items and isinstance(v.get("count"), (int, float)):
+                                _derived_count = int(v.get("count") or 0)
+                                target = "count_result"
+                            elif (
+                                not items
+                                and isinstance(v.get("data"), dict)
+                                and isinstance(v.get("data", {}).get("count"), (int, float))
+                            ):
+                                _derived_count = int(v.get("data", {}).get("count") or 0)
+                                target = "count_result"
+                            if items:
+                                break
 
         rows_count = len(items)
+        # For COUNT-only queries: items is empty but data has a "count" field (e.g. project count)
+        if rows_count == 0 and isinstance(data, dict):
+            _count_from_data = data.get("count")
+            _count_from_meta = tool_data.get("metadata", {}).get("rows_count")
+            if _count_from_data is not None:
+                rows_count = int(_count_from_data)
+                target = target or "count_result"
+            elif isinstance(locals().get("_derived_count"), int):
+                rows_count = int(locals().get("_derived_count") or 0)
+                target = target or "count_result"
+            elif _count_from_meta:
+                rows_count = int(_count_from_meta)
         total = (
             tool_data.get("total")
             or (data.get("total") if isinstance(data, dict) else None)
             or (data.get("count") if isinstance(data, dict) else None)
+            or tool_data.get("metadata", {}).get("rows_count")
             or rows_count
         )
 
         # ── إحصائيات مشتقة (بدون LLM) ───────────────────────────────
         stats: Dict[str, Any] = {}
+        # For count-only results: capture the pre-built message from smart_router
+        if not items and isinstance(data, dict) and data.get("message"):
+            stats["db_message"] = data["message"]
         if items and isinstance(items[0], dict):
             # عد حسب الحالة
             if "status" in items[0]:
@@ -279,8 +338,8 @@ class ResponseSynthesizer:
 
         # S9.1: extract broker_context so the phrasing prompt can cite it
         broker_context = (
-            data.get("broker_context")                                   # injected by broker_merge
-            or (tool_data.get("context") or {}).get("broker_context")   # fallback
+            (data.get("broker_context") if isinstance(data, dict) else None)  # injected by broker_merge
+            or (tool_data.get("context") or {}).get("broker_context")         # fallback
         )
 
         return {
@@ -290,7 +349,8 @@ class ResponseSynthesizer:
             "source":         source,
             "items":          items[:20],   # أقصى 20 عنصر للـ prompt
             "stats":          stats,
-            "no_data":        rows_count == 0 or not success,
+            # Count queries are valid even when value is 0
+            "no_data":        (rows_count == 0 and target != "count_result") or not success,
             "broker_context": broker_context,  # S9.1 — None if no broker enrichment
         }
 
@@ -385,14 +445,23 @@ class ResponseSynthesizer:
             or context.get("broker_context")
         )
 
-        # إذا لا توجد بيانات أولية ولا سياق وسيط → prompt مختصر جداً
-        if (no_data or rows_count == 0) and not broker_ctx:
-            return (
-                f"السؤال: {user_query}\n\n"
-                "النتيجة: لا توجد بيانات في قاعدة البيانات لهذا الاستعلام.\n\n"
-                "اكتب جملة عربية واحدة مختصرة تُبلِّغ المستخدم بعدم وجود بيانات. "
-                "لا تضف معلومات إضافية.\nالرد:"
-            )
+        # Phase D3: if no data AND no broker context → use grounding builder for context-aware prompt
+        # Exception: if lat/lon are in context, we have spatial information to report
+        _has_location_ctx = context.get("lat") is not None and context.get("lon") is not None
+        if (no_data or rows_count == 0) and not broker_ctx and not _has_location_ctx:
+            try:
+                from .grounding_context_builder import build_safe_fallback_prompt
+                return build_safe_fallback_prompt(
+                    user_query=user_query,
+                    context=context,
+                    map_actions=None,
+                )
+            except Exception:
+                return (
+                    f"السؤال: {user_query}\n\n"
+                    "النتيجة: لا توجد بيانات في قاعدة البيانات لهذا الاستعلام.\n\n"
+                    "اكتب 2-3 جمل عربية تُوجّه المستخدم. ممنوع اختراع بيانات.\nالرد:"
+                )
         # S9.1: broker context present even with no primary data — mark for broker-only block
         _broker_only = (no_data or rows_count == 0) and bool(broker_ctx)
 
@@ -401,12 +470,18 @@ class ResponseSynthesizer:
         if _broker_only:
             summary_lines.append("ملاحظة: لا توجد بيانات أولية في قاعدة البيانات لهذا الاستعلام.")
             summary_lines.append("الإجابة تعتمد حصراً على سياق وسيط الزمان والمكان أدناه.")
+        elif _has_location_ctx and (no_data or rows_count == 0):
+            # Spatial query with no nearby assets — still have location info
+            pass  # location info will be added in S10.1 block below
         else:
             summary_lines.append(f"العدد المُعاد: {rows_count} سجل")
             if total and total != rows_count:
                 summary_lines.append(f"الإجمالي في قاعدة البيانات: {total}")
-            if target and target not in ("unknown", "multi"):
+            if target and target not in ("unknown", "multi", "count_result"):
                 summary_lines.append(f"نوع البيانات: {target}")
+            # For count-only results: include pre-built Arabic message from DB layer
+            if stats.get("db_message"):
+                summary_lines.append(f"رسالة قاعدة البيانات: {stats['db_message']}")
 
         if stats.get("status_counts"):
             sc_lines = ", ".join(
@@ -423,6 +498,15 @@ class ResponseSynthesizer:
         wc = context.get("workspace_context")
         if wc:
             workspace_line = f"\nسياق مساحة العمل: {wc}"
+
+        # ── S10.1: Spatial location context ───────────────────────────────────
+        if _has_location_ctx:
+            _lat = context["lat"]
+            _lon = context["lon"]
+            summary_lines.append(f"الموقع الجغرافي المحدد: خط العرض {_lat}°، خط الطول {_lon}°")
+            if rows_count == 0:
+                summary_lines.append("نتيجة البحث عن العناصر القريبة: لا توجد عناصر مسجلة في هذا النطاق الجغرافي حالياً.")
+        # ── END spatial location context ──────────────────────────────────────
 
         summary_text = "\n".join(summary_lines)
 
@@ -549,7 +633,7 @@ class ResponseSynthesizer:
         )
 
         prompt = (
-            f"أنت الراصد — عقل رقمي يُبلِّغ المسؤولين بالحقائق.\n\n"
+            f"أنت مساعد تحليلي تشغيلي يُبلِّغ المسؤولين بالحقائق.\n\n"
             f"سؤال المستخدم: {user_query}{workspace_line}\n\n"
             f"الملخص الحتمي (الأرقام مؤكدة — لا تغيّرها):\n"
             f"{summary_text}"
@@ -558,6 +642,7 @@ class ResponseSynthesizer:
             f"قواعد صارمة:\n"
             f"❌ ممنوع: اختراع أرقام أو تقديرات.\n"
             f"❌ ممنوع: إضافة معلومات غير موجودة في الملخص.\n"
+            f"❌ ممنوع: افتتاح الإجابة بعبارات هوية مثل 'أنا الراصد'.\n"
             f"✅ ابدأ بالرقم الرئيسي مباشرة.\n"
             f"✅ جملة أو جملتان بالعربية.\n"
             f"✅ إذا طُلبت قائمة: اذكر الأسماء الواردة في الأمثلة فقط.\n"
@@ -671,11 +756,12 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
                 if _list_request else
                 "✅ جملة أو جملتان — ابدأ بالرقم أو الحقيقة الرئيسية مباشرة"
             )
-            response_guidelines = f"""أنت "الراصد" — العقل الرقمي السيادي. تتحدث كخبير بشري، لا كبرنامج.
+            response_guidelines = f"""أنت مساعد تحليلي تشغيلي. تتحدث كخبير بشري، لا كبرنامج.
 
 شخصيتك: دافئ، مختصر، ذكي.
 
 قواعد الرد الصارمة:
+❌ ممنوع: "أنا الراصد" أو أي تعريف هوية قبل الإجابة
 ❌ ممنوع: "يوجد X في النطاق الحالي" — استبدلها بـ "في منطقتك على الخريطة..."
 ❌ ممنوع: "توسيع النطاق سيكشف..." أو أي تلميح مكاني في وضع الدردشة
 ❌ ممنوع: عناوين أقسام هيكلية ("الحقيقة أولاً"، "التفسير"...)
@@ -787,39 +873,72 @@ DO NOT SUMMARIZE. INCLUDE ALL AVAILABLE DATA."""
         context: Dict[str, Any],
     ) -> Dict[str, Any]:
         """
-        Phase 13F: Route no-data through LLM with a controlled, minimal prompt.
-        LLM is instructed to produce exactly one Arabic sentence about no data.
+        Phase D3 (was 13F): Route no-data through LLM with a context-aware prompt.
+        Uses grounding_context_builder to inject institutional context so the LLM
+        can give an informed, actionable response instead of a blind "no data" sentence.
+        Non-hallucination guard is embedded in the prompt instructions.
         """
-        no_data_prompt = (
-            f"السؤال: {user_query}\n\n"
-            "لا توجد بيانات متاحة في نطاق هذا الاستعلام في الوقت الحالي.\n\n"
-            "اكتب جملة واحدة مختصرة باللغة العربية تُبلِّغ المستخدم بعدم توفر البيانات. "
-            "لا تضف تفاصيل أو تفسيرات إضافية.\n\nالرد:"
-        )
+        # Strict rule: if domain is recognized but unmapped, return explicit domain notice
+        _unmapped_domain = context.get("unmapped_domain")
+        if _unmapped_domain:
+            return {
+                "success": True,
+                "answer": f"هذا المجال غير مربوط حالياً: {_unmapped_domain}",
+                "confidence": 0.9,
+                "source": "domain_unmapped",
+                "map_actions": None,
+                "metadata": {
+                    "grounded": False,
+                    "no_data": True,
+                    "fallback_reason": "no_mapping",
+                    "unmapped_domain": _unmapped_domain,
+                },
+            }
+
+        try:
+            from .grounding_context_builder import build_safe_fallback_prompt
+            no_data_prompt = build_safe_fallback_prompt(
+                user_query=user_query,
+                context=context,
+                map_actions=None,  # emitter hasn't run yet at this stage
+            )
+        except Exception as _build_exc:
+            logger.warning(f"⚠️ [SYNTHESIZER] grounding builder failed, using minimal prompt: {_build_exc}")
+            no_data_prompt = (
+                f"السؤال: {user_query}\n\n"
+                "لا توجد بيانات تشغيلية محددة لهذا الاستعلام.\n"
+                "اكتب 2-3 جمل عربية تُوجّه المستخدم بدلاً من مجرد إخباره بعدم وجود بيانات.\n"
+                "ممنوع اختراع بيانات أو أرقام.\nالرد:"
+            )
+
         try:
             result = await self.llm_router.generate(
                 prompt=no_data_prompt,
                 task_type=TaskType.NATURAL_LANGUAGE,
-                max_tokens=60,
-                temperature=0.1,
+                max_tokens=200,   # increased from 60 — context-aware response needs more space
+                temperature=0.2,
             )
             answer = (result.get("response") or "").strip()
             if not answer:
-                answer = "لا توجد بيانات في النطاق الحالي."
-            logger.info(f"✅ [SYNTHESIZER] No-data LLM response generated ({len(answer)} chars)")
+                answer = "لا تتوفر بيانات تشغيلية لهذا الاستعلام حالياً. يمكنك التوجه إلى أحد الأقسام المفعّلة للاطلاع على المعلومات المتاحة."
+            logger.info(f"✅ [SYNTHESIZER] No-data grounded response ({len(answer)} chars)")
             return {
                 "success": True,
                 "answer": answer,
                 "confidence": 0.5,
                 "source": "llm_no_data",
                 "map_actions": None,
-                "metadata": {"grounded": False, "no_data": True, "llm_used": True},
+                "metadata": {"grounded": False, "no_data": True, "llm_used": True, "context_injected": True},
             }
         except Exception as exc:
             logger.warning(f"⚠️ [SYNTHESIZER] No-data LLM call failed: {exc}")
+            # Safe fallback — deterministic, uses context without LLM
+            _depts = context.get("activated_departments") or []
+            _dept_str = "، ".join(d.get("name_ar", "") for d in _depts[:3]) if _depts else ""
+            _suffix = f" الأقسام المفعّلة تشمل: {_dept_str}." if _dept_str else ""
             return {
                 "success": True,
-                "answer": "لا توجد بيانات في النطاق الحالي.",
+                "answer": f"لا تتوفر بيانات تشغيلية لهذا الاستعلام حالياً.{_suffix}",
                 "confidence": 0.5,
                 "source": "no_data_fallback",
                 "map_actions": None,

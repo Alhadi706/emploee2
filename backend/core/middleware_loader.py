@@ -83,7 +83,9 @@ def configure_middlewares(app: FastAPI, db_pool=None) -> None:
             "Origin",
             "X-Requested-With",
             "X-Tenant-ID",
-            "X-Tenant-Code"
+            "X-Tenant-Code",
+            "X-Staff-Token",
+            "X-Staff-Api-Key",
         ],
         expose_headers=[
             "Content-Length",

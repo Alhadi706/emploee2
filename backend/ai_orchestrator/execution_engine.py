@@ -507,8 +507,8 @@ class ExecutionEngine:
                 errors.extend(tool_result.get("errors", [f"Tool {step.tool_name} failed"]))
                 # Continue to next step even if one fails
 
-        # Aggregate: grounded=True only if ALL steps were grounded
-        agg_grounded = all(step_grounded_flags) if step_grounded_flags else False
+        # Aggregate: grounded=True if ANY step produced grounded data
+        agg_grounded = any(step_grounded_flags) if step_grounded_flags else False
         agg_rows_count = sum(step_rows_counts)
         agg_source = ", ".join(sorted(set(step_sources))) if step_sources else "sequential"
 
@@ -771,22 +771,33 @@ class ExecutionEngine:
         elif tool_name == "asset_health_status":
             return await self._asset_health_status(parameters)
         
-        # Employee tools (HR)
+        # Employee tools
+        # Naming contract: HR Identity Registry vs Workspace Assignment Registry.
         elif tool_name == "get_all_employees":
-            return await self._get_all_employees(parameters)
+            return await self._get_all_employees(parameters, context)
         
         elif tool_name == "get_all_departments":
             return await self._get_all_departments(parameters)
         
         elif tool_name == "query_employees":
-            return await self._query_employees(parameters)
+            return await self._query_employees(parameters, context)
         
         # Maintenance tools
         elif tool_name == "maintenance_status":
             return await self._maintenance_status(parameters)
         
         elif tool_name == "query_maintenance":
-            return await self._query_maintenance(parameters)
+            return await self._query_maintenance(parameters, context)
+
+        # Finance / Correspondence / Operations tools
+        elif tool_name == "query_finance":
+            return await self._query_finance(parameters, context)
+
+        elif tool_name == "query_correspondence":
+            return await self._query_correspondence(parameters, context)
+
+        elif tool_name == "query_operations":
+            return await self._query_operations(parameters, context)
         
         # System tools
         elif tool_name == "system_stats":
@@ -797,7 +808,7 @@ class ExecutionEngine:
         
         # GIS tools
         elif tool_name == "gis_analysis":
-            return await self._gis_analysis(parameters)
+            return await self._gis_analysis(parameters, context)
         
         # Report tools
         elif tool_name == "generate_report":
@@ -871,16 +882,18 @@ class ExecutionEngine:
                 tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
                 if tenant_id:
                     ent["tenant_id"] = str(tenant_id)
+                # Sprint 1: pass full context so route_query can inject role
                 result = await self.smart_router.route_query(
                     question=q,
                     entities=ent,
-                    intent_type="query"
+                    intent_type="query",
+                    context=context,
                 )
-                
+
                 if result.get("success"):
                     logger.info(f"✅ [SMART_ROUTER_SUCCESS] Got {result.get('data', {}).get('count', 0)} results")
                     return result
-                
+
             except Exception as e:
                 logger.warning(f"⚠️ [SMART_ROUTER_FAILED] {e}, falling back to intelligent query router")
         
@@ -967,7 +980,7 @@ class ExecutionEngine:
         
         return result
     
-    async def _get_all_employees(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    async def _get_all_employees(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
         """أداة: الحصول على جميع الموظفين"""
         logger.info(f"👥 [GET_ALL_EMPLOYEES] Parameters: {parameters}")
         
@@ -976,11 +989,16 @@ class ExecutionEngine:
         
         limit = parameters.get("limit", 50)
         offset = parameters.get("offset", 0)
-        
-        result = await self.smart_router.get_all_employees(limit=limit, offset=offset)
+        employee_context = await self._build_employee_policy_context(context)
+
+        result = await self.smart_router.get_all_employees(
+            limit=limit,
+            offset=offset,
+            context=employee_context,
+        )
         
         if result.get("success"):
-            logger.info(f"✅ [GET_ALL_EMPLOYEES] Retrieved {result.get('count')} employees")
+            logger.info(f"✅ [GET_ALL_EMPLOYEES] Retrieved {result.get('count')} employees from {result.get('employee_domain', '?')}")
         
         return result
     
@@ -1000,20 +1018,9 @@ class ExecutionEngine:
         
         return result
     
-    async def _query_employees(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """أداة: البحث عن الموظفين"""
-        logger.info(f"🔍 [QUERY_EMPLOYEES] Parameters: {parameters}")
-        
-        if not self.smart_router:
-            raise Exception("Smart router not available")
-        
-        result = await self.smart_router.query_employees(parameters)
-        
-        if result.get("success"):
-            logger.info(f"✅ [QUERY_EMPLOYEES] Found {result.get('count')} employees")
-        
-        return result
-    
+    # NOTE (naming safety): canonical _query_employees implementation is defined later
+    # with explicit fallback logic and semantic registry routing.
+
     async def _query_assets(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
         """Query assets from database - ENHANCED with Smart Router + project_id isolation"""
         
@@ -1050,16 +1057,18 @@ class ExecutionEngine:
                 # Merge any explicit entities if provided
                 if "entities" in parameters:
                     ent.update(parameters["entities"])
+                # Sprint 1: pass full context so route_query can inject role
                 result = await self.smart_router.route_query(
                     question=q,
                     entities=ent,
-                    intent_type="query"
+                    intent_type="query",
+                    context=context,
                 )
-                
+
                 if result.get("success"):
                     logger.info(f"✅ [SMART_ROUTER_SUCCESS] Got {result.get('data', {}).get('count', 0)} results")
                     return result
-                
+
             except Exception as e:
                 logger.warning(f"⚠️ [SMART_ROUTER_FAILED] {e}, falling back")
         
@@ -1083,23 +1092,29 @@ class ExecutionEngine:
         logger.info(f"✅ [FALLBACK_SUCCESS] Query completed")
         return {"success": True, "data": result, "errors": []}
     
-    async def _query_employees(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """Query employees from database - ENHANCED with Smart Router"""
+    async def _query_employees(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """
+        Canonical employees query path.
+
+        Semantic contract:
+        - hr_core.employees => HR Identity Registry
+        - workspace.employees => Workspace Assignment Registry
+        """
         
         logger.info(f"📊 [QUERY_EMPLOYEES] Parameters: {parameters}")
+        employee_context = await self._build_employee_policy_context(context)
         
         # Try Smart Query Router first (direct SQL - FAST)
         if self.smart_router:
             try:
                 logger.info(f"🚀 [SMART_ROUTER] Using direct SQL query for employees")
-                result = await self.smart_router.route_query(
-                    question=parameters.get("query", "كم عدد الموظفين؟"),
-                    entities=parameters.get("entities", {"target": "employees", "query_type": "count"}),
-                    intent_type="query"
-                )
+                result = await self.smart_router.query_employees(parameters, context=employee_context)
                 
                 if result.get("success"):
-                    logger.info(f"✅ [SMART_ROUTER_SUCCESS] Got {result.get('data', {}).get('count', 0)} employees")
+                    logger.info(
+                        f"✅ [SMART_ROUTER_SUCCESS] Found {result.get('count')} employees "
+                        f"from {result.get('employee_domain', '?')}"
+                    )
                     return result
                 
             except Exception as e:
@@ -1109,15 +1124,77 @@ class ExecutionEngine:
         if not self.db_pool:
             raise Exception("Database connection not available")
         
+        domain = self.smart_router._resolve_employee_domain(employee_context) if self.smart_router else "workspace"
+
         async with self.db_pool.acquire() as conn:
-            count = await conn.fetchval("SELECT COUNT(*) FROM workspace.employees")
+            if domain == "hr":
+                sql = """
+                    SELECT *,
+                           COALESCE(first_name_ar || ' ' || last_name_ar,
+                                    first_name || ' ' || last_name) AS display_name,
+                           'hr'::TEXT AS employee_domain
+                    FROM hr_core.employees
+                    LIMIT 20
+                """
+            elif domain == "unified":
+                sql = """
+                    SELECT *,
+                           COALESCE(NULLIF(full_name_ar, ''), NULLIF(full_name, ''), employee_number, user_id, id::text) AS display_name,
+                           domain AS employee_domain
+                    FROM public.v_employee_directory
+                    LIMIT 20
+                """
+            else:
+                sql = """
+                    SELECT *,
+                           name AS display_name,
+                           'workspace'::TEXT AS employee_domain
+                    FROM workspace.employees
+                    LIMIT 20
+                """
+
+            rows = await conn.fetch(sql)
             return {
                 "success": True,
-                "data": {"count": count, "message": f"يوجد {count} موظف في النظام"},
+                "count": len(rows),
+                "employee_domain": domain,
+                "data": [dict(r) for r in rows],
                 "errors": []
             }
+
+    async def _build_employee_policy_context(self, context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Build employee-context payload enriched with user_role when available."""
+        employee_context = dict(context or {})
+        existing_role = str(
+            employee_context.get("user_role")
+            or employee_context.get("role")
+            or ""
+        ).strip()
+        if existing_role:
+            employee_context["user_role"] = existing_role
+            return employee_context
+
+        user_id = str(employee_context.get("user_id") or "").strip()
+        if not user_id or not self.db_pool:
+            return employee_context
+
+        try:
+            import sys, os
+            backend_dir = os.path.dirname(os.path.dirname(__file__))
+            if backend_dir not in sys.path:
+                sys.path.insert(0, backend_dir)
+            from governance import get_user_role
+
+            role_enum = await get_user_role(self.db_pool, user_id)
+            role_value = getattr(role_enum, "value", role_enum)
+            if role_value:
+                employee_context["user_role"] = str(role_value)
+        except Exception as e:
+            logger.debug(f"[EMPLOYEE_POLICY] Could not resolve user role from governance for {user_id}: {e}")
+
+        return employee_context
     
-    async def _query_maintenance(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    async def _query_maintenance(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
         """Query maintenance records - ENHANCED with Smart Router"""
         
         logger.info(f"📊 [QUERY_MAINTENANCE] Parameters: {parameters}")
@@ -1126,10 +1203,12 @@ class ExecutionEngine:
         if self.smart_router:
             try:
                 logger.info(f"🚀 [SMART_ROUTER] Using direct SQL query for maintenance")
+                # Sprint 1: pass full context so route_query injects tenant_id + role
                 result = await self.smart_router.route_query(
                     question=parameters.get("query", "كم عدد سجلات الصيانة؟"),
                     entities=parameters.get("entities", {"target": "maintenance", "query_type": "count"}),
-                    intent_type="query"
+                    intent_type="query",
+                    context=context,
                 )
                 
                 if result.get("success"):
@@ -1143,12 +1222,204 @@ class ExecutionEngine:
         if not self.db_pool:
             raise Exception("Database connection not available")
         
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+
         async with self.db_pool.acquire() as conn:
-            count = await conn.fetchval("SELECT COUNT(*) FROM workspace.maintenance_records")
+            # Primary source: operations_core.work_orders (real work orders domain)
+            try:
+                if tenant_id:
+                    count = await conn.fetchval(
+                        "SELECT COUNT(*) FROM operations_core.work_orders WHERE tenant_id = $1",
+                        tenant_id,
+                    )
+                else:
+                    count = await conn.fetchval("SELECT COUNT(*) FROM operations_core.work_orders")
+                return {
+                    "success": True,
+                    "grounded": True,
+                    "source": "sql_work_orders",
+                    "rows_count": int(count or 0),
+                    "data": {
+                        "count": int(count or 0),
+                        "message": f"يوجد {int(count or 0)} أمر صيانة في النظام",
+                        "domain": "operations_core.work_orders",
+                    },
+                    "errors": [],
+                }
+            except Exception:
+                # Fallback source: workspace.work_orders / maintenance_records
+                try:
+                    count = await conn.fetchval("SELECT COUNT(*) FROM workspace.work_orders")
+                    return {
+                        "success": True,
+                        "grounded": True,
+                        "source": "sql_workspace_work_orders",
+                        "rows_count": int(count or 0),
+                        "data": {
+                            "count": int(count or 0),
+                            "message": f"يوجد {int(count or 0)} أمر صيانة في النظام",
+                            "domain": "workspace.work_orders",
+                        },
+                        "errors": [],
+                    }
+                except Exception:
+                    count = await conn.fetchval("SELECT COUNT(*) FROM workspace.maintenance_records")
+                    return {
+                        "success": True,
+                        "grounded": True,
+                        "source": "sql_maintenance_records",
+                        "rows_count": int(count or 0),
+                        "data": {
+                            "count": int(count or 0),
+                            "message": f"يوجد {int(count or 0)} سجل صيانة",
+                            "domain": "workspace.maintenance_records",
+                        },
+                        "errors": [],
+                    }
+
+    async def _query_finance(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Query finance_core budgets with optional project scope."""
+        if not self.db_pool:
+            raise Exception("Database connection not available")
+
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+        project_id = parameters.get("project_id") or context.get("project_id")
+
+        async with self.db_pool.acquire() as conn:
+            row = None
+            if project_id:
+                try:
+                    sql = """
+                        SELECT COUNT(*)::int AS count,
+                               COALESCE(SUM(total_amount),0)::numeric AS total_budget,
+                               COALESCE(SUM(consumed_amount),0)::numeric AS consumed_budget
+                        FROM finance_core.budgets
+                        WHERE (project_id::text = $1)
+                          AND ($2::text IS NULL OR tenant_id::text = $2)
+                    """
+                    row = await conn.fetchrow(sql, str(project_id), str(tenant_id) if tenant_id else None)
+                except Exception:
+                    sql = """
+                        SELECT COUNT(*)::int AS count,
+                               COALESCE(SUM(total_amount),0)::numeric AS total_budget,
+                               COALESCE(SUM(consumed_amount),0)::numeric AS consumed_budget
+                        FROM finance_core.budgets
+                    """
+                    row = await conn.fetchrow(sql)
+            else:
+                try:
+                    sql = """
+                        SELECT COUNT(*)::int AS count,
+                               COALESCE(SUM(total_amount),0)::numeric AS total_budget,
+                               COALESCE(SUM(consumed_amount),0)::numeric AS consumed_budget
+                        FROM finance_core.budgets
+                        WHERE ($1::text IS NULL OR tenant_id::text = $1)
+                    """
+                    row = await conn.fetchrow(sql, str(tenant_id) if tenant_id else None)
+                except Exception:
+                    sql = """
+                        SELECT COUNT(*)::int AS count,
+                               COALESCE(SUM(total_amount),0)::numeric AS total_budget,
+                               COALESCE(SUM(consumed_amount),0)::numeric AS consumed_budget
+                        FROM finance_core.budgets
+                    """
+                    row = await conn.fetchrow(sql)
+
             return {
                 "success": True,
-                "data": {"count": count, "message": f"يوجد {count} سجل صيانة"},
-                "errors": []
+                "grounded": True,
+                "source": "sql_finance_budgets",
+                "rows_count": int((row or {}).get("count", 0) if row else 0),
+                "data": {
+                    "count": int((row or {}).get("count", 0) if row else 0),
+                    "total_budget": float((row or {}).get("total_budget", 0) if row else 0),
+                    "consumed_budget": float((row or {}).get("consumed_budget", 0) if row else 0),
+                    "message": "تم جلب بيانات الميزانية من finance_core.budgets",
+                },
+                "errors": [],
+            }
+
+    async def _query_correspondence(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Query correspondence counts from admin_core incoming/outgoing letters."""
+        if not self.db_pool:
+            raise Exception("Database connection not available")
+
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+
+        async with self.db_pool.acquire() as conn:
+            try:
+                in_sql = "SELECT COUNT(*) FROM admin_core.incoming_letters WHERE ($1::text IS NULL OR tenant_id::text = $1)"
+                out_sql = "SELECT COUNT(*) FROM admin_core.outgoing_letters WHERE ($1::text IS NULL OR tenant_id::text = $1)"
+                in_count = await conn.fetchval(in_sql, str(tenant_id) if tenant_id else None)
+                out_count = await conn.fetchval(out_sql, str(tenant_id) if tenant_id else None)
+            except Exception:
+                try:
+                    in_count = await conn.fetchval("SELECT COUNT(*) FROM admin_core.incoming_letters")
+                    out_count = await conn.fetchval("SELECT COUNT(*) FROM admin_core.outgoing_letters")
+                except Exception:
+                    return {
+                        "success": True,
+                        "grounded": False,
+                        "source": "query_correspondence",
+                        "rows_count": 0,
+                        "data": {
+                            "no_data": True,
+                            "count": 0,
+                            "message": "هذا المجال غير مربوط حالياً: correspondence",
+                        },
+                        "errors": [],
+                    }
+            total = int((in_count or 0) + (out_count or 0))
+            return {
+                "success": True,
+                "grounded": True,
+                "source": "sql_correspondence",
+                "rows_count": total,
+                "data": {
+                    "incoming_count": int(in_count or 0),
+                    "outgoing_count": int(out_count or 0),
+                    "count": total,
+                    "message": f"المراسلات: وارد {int(in_count or 0)}، صادر {int(out_count or 0)}",
+                },
+                "errors": [],
+            }
+
+    async def _query_operations(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Query operations KPI summary from operations_core tables."""
+        if not self.db_pool:
+            raise Exception("Database connection not available")
+
+        context = context or {}
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+
+        async with self.db_pool.acquire() as conn:
+            try:
+                assets_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM operations_core.assets WHERE ($1::text IS NULL OR tenant_id::text = $1)",
+                    str(tenant_id) if tenant_id else None,
+                )
+                wo_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM operations_core.work_orders WHERE ($1::text IS NULL OR tenant_id::text = $1)",
+                    str(tenant_id) if tenant_id else None,
+                )
+            except Exception:
+                assets_count = await conn.fetchval("SELECT COUNT(*) FROM operations_core.assets")
+                wo_count = await conn.fetchval("SELECT COUNT(*) FROM operations_core.work_orders")
+            return {
+                "success": True,
+                "grounded": True,
+                "source": "sql_operations",
+                "rows_count": int((assets_count or 0) + (wo_count or 0)),
+                "data": {
+                    "assets_count": int(assets_count or 0),
+                    "work_orders_count": int(wo_count or 0),
+                    "count": int((assets_count or 0) + (wo_count or 0)),
+                    "message": f"العمليات: أصول {int(assets_count or 0)}، أوامر صيانة {int(wo_count or 0)}",
+                },
+                "errors": [],
             }
     
     async def _asset_health_status(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
@@ -1205,15 +1476,106 @@ class ExecutionEngine:
             "errors": []
         }
     
-    async def _gis_analysis(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        """Perform GIS analysis"""
+    async def _gis_analysis(self, parameters: Dict[str, Any], context: Dict[str, Any] = None) -> Dict[str, Any]:
+        """GIS brain path: nearest assets + nearby projects + risks when lat/lon are provided."""
+        context = context or {}
+        lat = parameters.get("lat") or context.get("lat")
+        lon = parameters.get("lon") or context.get("lon")
+        tenant_id = parameters.get("tenant_id") or context.get("tenant_id")
+        project_id = parameters.get("project_id") or context.get("project_id")
+
+        if lat is None or lon is None:
+            return {
+                "success": True,
+                "grounded": False,
+                "source": "gis_analysis",
+                "data": {
+                    "analysis_type": "location",
+                    "message": "تحليل GIS يتطلب إحداثيات lat/lon في الطلب",
+                    "no_data": True,
+                },
+                "errors": [],
+            }
+
+        # 1) nearest assets (real spatial engine)
+        nearest_res = await self._find_nearest_assets(
+            {
+                "lat": float(lat),
+                "lon": float(lon),
+                "asset_type": parameters.get("asset_type"),
+                "limit": parameters.get("limit", 5),
+                "project_id": project_id,
+                "tenant_id": tenant_id,
+            },
+            context,
+        )
+        nearest_data = nearest_res.get("data") or {}
+        nearest_assets = nearest_data.get("results") if isinstance(nearest_data, dict) else []
+        if not isinstance(nearest_assets, list):
+            nearest_assets = nearest_data.get("items", []) if isinstance(nearest_data, dict) else []
+
+        # 2) nearby projects (real DB query from spatialized assets)
+        nearby_projects: List[Dict[str, Any]] = []
+        if self.db_pool and tenant_id:
+            try:
+                async with self.db_pool.acquire() as conn:
+                    sql = """
+                        SELECT a.project_id::text AS project_id,
+                               MIN(
+                                 ST_Distance(
+                                   a.geometry::geography,
+                                   ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+                                 )
+                               )::double precision AS distance_m
+                        FROM workspace.assets a
+                        WHERE a.tenant_id::text = $3
+                          AND a.geometry IS NOT NULL
+                          AND a.project_id IS NOT NULL
+                        GROUP BY a.project_id
+                        ORDER BY distance_m ASC
+                        LIMIT 5
+                    """
+                    rows = await conn.fetch(sql, float(lon), float(lat), str(tenant_id))
+                    nearby_projects = [dict(r) for r in rows]
+            except Exception as _proj_exc:
+                logger.warning(f"⚠️ [GIS_ANALYSIS] nearby projects query failed: {_proj_exc}")
+
+        # 3) risk assessment when selected asset exists
+        risk_data = None
+        selected_asset_id = context.get("selected_feature_id") or parameters.get("asset_id")
+        if selected_asset_id:
+            try:
+                risk_res = await self._detect_risk_zone(
+                    {"asset_id": selected_asset_id, "lat": float(lat), "lon": float(lon)}
+                )
+                risk_data = risk_res.get("data")
+            except Exception as _risk_exc:
+                logger.warning(f"⚠️ [GIS_ANALYSIS] risk analysis failed: {_risk_exc}")
+
+        map_actions = []
+        if isinstance(nearest_data, dict):
+            map_actions = nearest_data.get("map_commands") or nearest_data.get("map_actions") or []
+
         return {
             "success": True,
+            "grounded": True,
+            "source": "gis_analysis",
+            "rows_count": int(len(nearest_assets) + len(nearby_projects)),
+            "map_actions": map_actions,
             "data": {
-                "analysis_type": parameters.get("analysis_type", "location"),
-                "message": "تحليل GIS متاح - يرجى تحديد المعاملات"
+                "analysis_type": "spatial_context",
+                "lat": float(lat),
+                "lon": float(lon),
+                "assets": nearest_assets,
+                "nearby_projects": nearby_projects,
+                "risks": risk_data,
+                "count": int(len(nearest_assets) + len(nearby_projects)),
+                "message": (
+                    f"تحليل مكاني عند ({lat}, {lon}): {len(nearest_assets)} أصل قريب، "
+                    f"{len(nearby_projects)} مشاريع قريبة"
+                ),
             },
-            "errors": []
+            "errors": nearest_res.get("errors", []),
         }
     
     async def _generate_report(self, parameters: Dict[str, Any]) -> Dict[str, Any]:

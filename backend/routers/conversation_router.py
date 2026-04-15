@@ -9,7 +9,9 @@ Created: March 5, 2026
 =============================================================================
 """
 
-from fastapi import APIRouter, HTTPException, Body, Query
+from fastapi import APIRouter, Depends, HTTPException, Body, Query
+
+from core.api_key_auth import require_staff_api_key as require_staff_auth
 from pydantic import BaseModel, Field, validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -27,7 +29,15 @@ from conversation_engine import (
     create_citizen_report, create_operation_from_report,
     learn_from_conversation
 )
-from utils.db_helpers import get_db_pool
+from db_pool import get_pool as _get_pool
+
+
+async def get_db_pool():
+    """Return initialized asyncpg pool for conversation endpoints."""
+    pool = _get_pool()
+    if pool is None:
+        raise RuntimeError("Database pool is not initialized")
+    return pool
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -501,6 +511,44 @@ async def get_session_info(session_id: str):
 # ENDPOINT 5: GET /api/v1/conversation/reports/user/{user_id}
 # =============================================================================
 
+# Arabic display helpers for citizen follow-up
+_URGENCY_AR = {"CRITICAL": "حرج", "HIGH": "عالي", "MEDIUM": "متوسط", "LOW": "منخفض"}
+_STATUS_AR_CR = {
+    "submitted":    "تم استلام البلاغ",
+    "under_review": "قيد المراجعة",
+    "in_progress":  "جاري التنفيذ",
+    "resolved":     "تم الحل",
+    "closed":       "مغلق",
+    "pending":      "في الانتظار",
+    "active":       "نشط",
+}
+
+
+def _citizen_report_view(r: dict) -> dict:
+    """Format a raw DB row into a citizen-friendly report card."""
+    status = r.get("status") or "submitted"
+    op_status = r.get("operation_status") or status
+    return {
+        "report_id":            r["report_id"],
+        "report_type":          r["report_type"],
+        "location":             r["location"],
+        "description":          (r.get("description") or "")[:200],
+        "urgency":              r["urgency"],
+        "urgency_label":        _URGENCY_AR.get(r["urgency"] or "", r.get("urgency", "")),
+        "status":               status,
+        "status_label":         _STATUS_AR_CR.get(status, status),
+        "operation_id":         r.get("operation_id"),
+        "operation_status":     op_status,
+        "operation_status_label": _STATUS_AR_CR.get(op_status, op_status),
+        "workflow_step":        r.get("workflow_step_number"),
+        "assigned_to":          r.get("assigned_user"),
+        "is_assigned":          r.get("assigned_user") is not None,
+        "is_resolved":          r.get("resolved_at") is not None,
+        "created_at":           r.get("created_at"),
+        "resolved_at":          r.get("resolved_at"),
+    }
+
+
 @router.get("/reports/user/{user_id}", tags=["Conversation"])
 async def get_user_reports(
     user_id: str,
@@ -509,21 +557,21 @@ async def get_user_reports(
 ):
     """
     Get all reports submitted by a user
-    
+
     **Parameters:**
     - `user_id`: User/Citizen ID
     - `status`: Optional status filter
     - `limit`: Maximum number of results
-    
+
     **Returns:**
-    - List of user's reports with status and operation details
+    - List of user's reports with status, workflow stage, and assignment details
     """
     try:
         db_pool = await get_db_pool()
-        
+
         async with db_pool.acquire() as conn:
             query = '''
-                SELECT 
+                SELECT
                     cr.report_id,
                     cr.report_type,
                     cr.location,
@@ -533,32 +581,125 @@ async def get_user_reports(
                     cr.operation_id,
                     cr.created_at,
                     cr.resolved_at,
-                    io.status as operation_status,
-                    io.assigned_entity_name
+                    io.status            AS operation_status,
+                    io.assigned_entity_name,
+                    wi.current_step      AS workflow_step_number,
+                    ws.assigned_role,
+                    ws.assigned_user
                 FROM citizen_reports cr
-                LEFT JOIN infrastructure_operations io ON cr.operation_id = io.operation_id
+                LEFT JOIN infrastructure_operations  io
+                       ON cr.operation_id = io.operation_id
+                LEFT JOIN workflow_instances wi
+                       ON wi.id = io.workflow_instance_id
+                      AND wi.status = \'active\'
+                LEFT JOIN workflow_steps ws
+                       ON ws.workflow_instance_id = wi.id
+                      AND ws.step_number = wi.current_step
                 WHERE cr.citizen_id = $1
             '''
-            
+
             params = [user_id]
-            
+
             if status:
                 query += ' AND cr.status = $2'
                 params.append(status)
-            
+
             query += ' ORDER BY cr.created_at DESC LIMIT $' + str(len(params) + 1)
             params.append(limit)
-            
+
             reports = await conn.fetch(query, *params)
-        
+
         return {
             "user_id": user_id,
             "total": len(reports),
-            "reports": [dict(r) for r in reports]
+            "reports": [_citizen_report_view(dict(r)) for r in reports],
         }
-        
+
     except Exception as e:
         logger.error(f"Error retrieving user reports: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve reports: {str(e)}")
+
+# =============================================================================
+# ENDPOINT 5b: GET /api/v1/conversation/reports/staff/{user_id}  (staff-only view)
+# =============================================================================
+
+@router.get("/reports/staff/{user_id}", tags=["Conversation"])
+async def get_staff_report_view(
+    user_id: str,
+    _: str = Depends(require_staff_auth),
+    status: Optional[str] = Query(None, description="Filter by status"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results")
+):
+    """
+    Staff view: all reports with full workflow, assignment, and operation details.
+    Intended for internal staff portals only.
+    """
+    try:
+        db_pool = await get_db_pool()
+
+        async with db_pool.acquire() as conn:
+            query = '''
+                SELECT
+                    cr.report_id,
+                    cr.citizen_id,
+                    cr.report_type,
+                    cr.location,
+                    cr.description,
+                    cr.urgency,
+                    cr.status,
+                    cr.operation_id,
+                    cr.created_at,
+                    cr.resolved_at,
+                    io.status            AS operation_status,
+                    io.workflow_stage,
+                    io.workflow_instance_id,
+                    io.assigned_entity_name,
+                    io.severity,
+                    wi.current_step      AS workflow_step_number,
+                    ws.assigned_role,
+                    ws.assigned_user,
+                    ws.step_type,
+                    ws.status            AS step_status
+                FROM citizen_reports cr
+                LEFT JOIN infrastructure_operations io ON cr.operation_id = io.operation_id
+                LEFT JOIN workflow_instances wi ON wi.id = io.workflow_instance_id AND wi.status = \'active\'
+                LEFT JOIN workflow_steps ws
+                       ON ws.workflow_instance_id = wi.id
+                      AND ws.step_number = wi.current_step
+                WHERE cr.citizen_id = $1
+            '''
+            params = [user_id]
+            if status:
+                query += ' AND cr.status = $2'
+                params.append(status)
+            query += ' ORDER BY cr.created_at DESC LIMIT $' + str(len(params) + 1)
+            params.append(limit)
+            reports = await conn.fetch(query, *params)
+
+        # Staff view: enrich workflow steps but keep all fields
+        try:
+            from response_shaper import enrich_workflow_step_for_staff, _STATUS_STAFF, _URGENCY_AR
+        except ImportError:
+            enrich_workflow_step_for_staff = None
+
+        def _staff_view(r: dict) -> dict:
+            out = dict(r)
+            if enrich_workflow_step_for_staff:
+                from response_shaper import _STATUS_STAFF, _URGENCY_AR
+                status_val = out.get("status", "")
+                out["status_label"] = _STATUS_STAFF.get(status_val, status_val)
+                urgency_val = out.get("urgency", "")
+                out["urgency_label"] = _URGENCY_AR.get(urgency_val, urgency_val)
+            return out
+
+        return {
+            "user_id": user_id,
+            "total": len(reports),
+            "reports": [_staff_view(dict(r)) for r in reports],
+        }
+
+    except Exception as e:
+        logger.error(f"Error retrieving staff reports: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve reports: {str(e)}")
 
 # =============================================================================
@@ -615,6 +756,7 @@ async def submit_feedback(request: FeedbackRequest):
 
 @router.get("/analytics", response_model=AnalyticsResponse, tags=["Conversation"])
 async def get_conversation_analytics(
+    _: str = Depends(require_staff_auth),
     days: int = Query(30, ge=1, le=365, description="Time period in days")
 ):
     """
@@ -670,11 +812,14 @@ async def get_conversation_analytics(
                 WHERE created_at >= CURRENT_DATE - INTERVAL '%s days'
             ''' % days)
             
-            # Tickets escalated
-            tickets_count = await conn.fetchval('''
-                SELECT COUNT(*) FROM support_escalations
-                WHERE created_at >= CURRENT_DATE - INTERVAL '%s days'
-            ''' % days)
+            # Tickets escalated (table may not exist — degrade gracefully)
+            try:
+                tickets_count = await conn.fetchval('''
+                    SELECT COUNT(*) FROM support_escalations
+                    WHERE created_at >= CURRENT_DATE - INTERVAL '%s days'
+                ''' % days)
+            except Exception:
+                tickets_count = 0
             
             # Average satisfaction
             avg_satisfaction = await conn.fetchval('''

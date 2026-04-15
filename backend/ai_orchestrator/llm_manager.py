@@ -40,7 +40,9 @@ class LLMManager:
         
         # DeepSeek محلي (Ollama)
         self.deepseek_url = os.getenv('OLLAMA_URL', "http://localhost:11434/api/generate")
-        self.deepseek_model = os.getenv('DEEPSEEK_MODEL', "deepseek-r1:latest")
+        self.deepseek_model = os.getenv('DEEPSEEK_MODEL', "deepseek-r1:1.5b")
+        self.coder_model = "deepseek-coder:latest"   # للـ SQL (أسرع وأدق)
+        self.coder_available = False
         
         # التحقق من توفر DeepSeek
         self.deepseek_available = False
@@ -48,6 +50,22 @@ class LLMManager:
         
         logger.info(f"✅ Groq جاهز: {self.groq_model if self.groq_client else 'غير متوفر'}")
         logger.info(f"✅ DeepSeek محلي: {'متوفر' if self.deepseek_available else 'غير متوفر'}")
+        
+        # تسخين النموذج في الخلفية (بدون انتظار)
+        if self.coder_available:
+            import asyncio, threading
+            def _warmup():
+                import requests, json as _json
+                try:
+                    requests.post(self.deepseek_url, json={
+                        "model": self.coder_model, "prompt": "SELECT 1",
+                        "stream": False, "keep_alive": "24h",
+                        "options": {"num_predict": 1, "num_ctx": 512}
+                    }, timeout=300)
+                    logger.info(f"🔥 Warmup done: {self.coder_model}")
+                except Exception as e:
+                    logger.warning(f"⚠️ Warmup failed: {e}")
+            threading.Thread(target=_warmup, daemon=True).start()
     
     def _check_deepseek(self):
         """التحقق من توفر DeepSeek المحلي"""
@@ -60,7 +78,24 @@ class LLMManager:
                 model_names = [m['name'] for m in models]
                 logger.info(f"📋 النماذج المحلية المتوفرة: {model_names}")
                 
-                # تحقق من وجود deepseek
+                # تحقق من وجود deepseek-coder للـ SQL
+                for m in models:
+                    if 'deepseek-coder' in m['name'].lower():
+                        self.coder_model = m['name']
+                        self.coder_available = True
+                        logger.info(f"✅ DeepSeek-Coder (SQL) متوفر: {self.coder_model}")
+                        break
+
+                # تحقق من وجود deepseek — فضّل 1.5b للسرعة على CPU
+                preferred_order = ['deepseek-r1:1.5b', 'deepseek-r1:7b', 'deepseek-r1:8b', 'deepseek-r1:14b']
+                found_names = {m['name'] for m in models}
+                for preferred in preferred_order:
+                    if preferred in found_names:
+                        self.deepseek_model = preferred
+                        self.deepseek_available = True
+                        logger.info(f"✅ DeepSeek متوفر: {self.deepseek_model}")
+                        return
+                # fallback: أي نموذج deepseek
                 for model_name in model_names:
                     if 'deepseek' in model_name.lower():
                         self.deepseek_model = model_name
@@ -166,28 +201,34 @@ class LLMManager:
         prompt: str, 
         system_prompt: Optional[str] = None, 
         temperature: float = 0.5,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        model_override: Optional[str] = None,
     ) -> str:
         """استخدام DeepSeek المحلي (أبطأ لكن مجاني)"""
-        if not self.deepseek_available:
+        if not self.deepseek_available and not model_override:
             logger.warning("⚠️ DeepSeek غير متوفر، استخدام Groq بدلاً منه")
             return await self.groq_generate(prompt, system_prompt, temperature, max_tokens)
         
         full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        chosen_model = model_override or self.deepseek_model
         
         try:
             async with aiohttp.ClientSession() as session:
                 payload = {
-                    "model": self.deepseek_model,
+                    "model": chosen_model,
                     "prompt": full_prompt,
                     "stream": False,
+                    "keep_alive": "24h",   # يبقي النموذج محملاً في RAM
                     "temperature": temperature,
                     "options": {
-                        "num_predict": max_tokens
+                        "num_predict": max_tokens,
+                        "num_ctx": 2048,     # سياق أقصر = أسرع (بدل 4096 الافتراضي)
+                        "num_thread": 6,     # 6 من أصل 8 أنوية
+                        "num_gpu": 0,        # CPU فقط (واضح للـ scheduler)
                     }
                 }
                 
-                async with session.post(self.deepseek_url, json=payload, timeout=aiohttp.ClientTimeout(total=60)) as response:
+                async with session.post(self.deepseek_url, json=payload, timeout=aiohttp.ClientTimeout(total=300)) as response:  # 5 دقائق للمعالجة على CPU
                     if response.status == 200:
                         result = await response.json()
                         return result.get('response', '')
@@ -218,13 +259,26 @@ class LLMManager:
         - "general": عام (استخدم Groq)
         """
         
+        # ── تفضيل DeepSeek المحلي على Groq السحابي ──────────────────────────
+        # إذا كان DeepSeek متوفراً نستخدمه لكل المهام لتجنب حدود Groq اليومية
+        # الكود القديم محفوظ تحت كل فرع للرجوع إليه
+
         if task_type == "sql":
-            # SQL يحتاج دقة عالية جداً
-            logger.info("🎯 وضع SQL: استخدام Groq بدقة عالية")
+            if self.coder_available:
+                logger.info(f"🎯 وضع SQL: استخدام DeepSeek-Coder محلي ({self.coder_model})")
+                return await self.deepseek_generate(prompt, system_prompt, temperature=0.1, max_tokens=1000,
+                                                     model_override=self.coder_model)
+            if self.deepseek_available:
+                logger.info("🎯 وضع SQL: استخدام DeepSeek محلي (بدل Groq)")
+                return await self.deepseek_generate(prompt, system_prompt, temperature=0.1, max_tokens=2000)
+            # fallback: الكود القديم
+            logger.info("🎯 وضع SQL: استخدام Groq (DeepSeek غير متوفر)")
             return await self.groq_generate(prompt, system_prompt, temperature=0.1, max_tokens=1000)
         
         elif task_type == "creative":
-            # ردود طبيعية وإبداعية
+            if self.deepseek_available:
+                logger.info("🎨 وضع الإبداع: استخدام DeepSeek محلي (بدل Groq)")
+                return await self.deepseek_generate(prompt, system_prompt, temperature=0.7, max_tokens=2000)
             logger.info("🎨 وضع الإبداع: استخدام Groq بحرية")
             return await self.groq_generate(prompt, system_prompt, temperature=0.7, max_tokens=2000)
         
@@ -234,13 +288,12 @@ class LLMManager:
             return await self.deepseek_generate(prompt, system_prompt, temperature=0.3, max_tokens=2000)
         
         elif task_type == "report":
-            # تقارير: Groq يولد أولاً، DeepSeek يهذب
+            if self.deepseek_available:
+                logger.info("📊 وضع التقرير: DeepSeek محلي مباشرة")
+                return await self.deepseek_generate(prompt, system_prompt, temperature=0.5, max_tokens=3000)
+            # الكود القديم: Groq يولد أولاً، DeepSeek يهذب
             logger.info("📊 وضع التقرير: Groq → DeepSeek")
-            
-            # الخطوة 1: توليد بـ Groq
             groq_response = await self.groq_generate(prompt, system_prompt, temperature=0.5, max_tokens=3000)
-            
-            # الخطوة 2: تهذيب بـ DeepSeek
             if self.deepseek_available and len(groq_response) > 200:
                 polish_prompt = f"""
 هذب هذا النص واجعله أكثر احترافية وطلاقة بالعربية، مع الحفاظ على المعنى والأرقام:
@@ -255,11 +308,12 @@ class LLMManager:
                 except:
                     logger.warning("⚠️ فشل التهذيب، استخدام النص الأصلي")
                     return groq_response
-            
             return groq_response
         
         else:
-            # عام: استخدم Groq
+            if self.deepseek_available:
+                logger.info("🤖 وضع عام: استخدام DeepSeek محلي (بدل Groq)")
+                return await self.deepseek_generate(prompt, system_prompt, temperature=0.5, max_tokens=2000)
             logger.info("🤖 وضع عام: استخدام Groq")
             return await self.groq_generate(prompt, system_prompt, temperature=0.5, max_tokens=2000)
     

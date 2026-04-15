@@ -14,9 +14,16 @@ Originally extracted from main.py to improve maintainability.
 import os
 import time
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 import logging
+
+try:
+    from core.api_key_auth import require_staff_api_key
+    _API_KEY_DEP = [Depends(require_staff_api_key)]
+except ImportError:
+    _API_KEY_DEP = []
+    logging.warning("⚠️ [AI Router] api_key_auth not found — /ask is UNPROTECTED")
 
 # Import database and AI services
 try:
@@ -30,6 +37,12 @@ except Exception as e:
 
 # Setup logger
 logger = logging.getLogger(__name__)
+
+# ─── LEGACY ENDPOINTS GUARD ───────────────────────────────────────────────────
+# DEPRECATED: /chat و /ask (هذا الملف) تم إيقافهم — يُستخدم /api/v1/ask بدلاً.
+# لتمكين الـ endpoints القديمة مؤقتاً (للطوارئ فقط): USE_LEGACY_ENDPOINTS=true
+# ─────────────────────────────────────────────────────────────────────────────
+_USE_LEGACY_ENDPOINTS = os.getenv("USE_LEGACY_ENDPOINTS", "false").lower() == "true"
 
 # Router setup
 router = APIRouter()
@@ -172,21 +185,17 @@ class ExecutiveChatResponse(BaseModel):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
-@router.post("/chat", response_model=DigitalEmployeeResponse)
+@router.post("/chat", response_model=DigitalEmployeeResponse, dependencies=_API_KEY_DEP)
 async def chat_endpoint(query: UserQuery):
     """
-    DEPRECATED: Legacy endpoint for backward compatibility.
-    
-    This endpoint now routes ALL requests to /ask (PHASE D.1).
-    All responses come from ResponseOrchestrator.
-    
-    MIGRATION PATH:
-    - Old clients using /chat will continue to work
-    - Response format adapted from /ask to maintain compatibility
-    - Recommended: Update clients to use /ask directly
-    
-    LOCK: PHASE_D1_ROUTING_LOCKED
+    ⛔ DEPRECATED [2026-04-14] — Legacy endpoint. مؤقوف بـ USE_LEGACY_ENDPOINTS=false.
+    استخدم POST /api/v1/ask بدلاً من هذا.
     """
+    if not _USE_LEGACY_ENDPOINTS:
+        raise HTTPException(
+            status_code=410,
+            detail="⛔ LEGACY_ENDPOINT_DISABLED: استخدم POST /api/v1/ask — /chat مؤقوف (USE_LEGACY_ENDPOINTS=false)",
+        )
     # Route through /ask (the ONLY governed path)
     ask_request = AskRequest(
         question=query.question,
@@ -209,20 +218,19 @@ async def chat_endpoint(query: UserQuery):
     }
 
 
-@router.post("/ask", response_model=AskResponse)
+@router.post("/ask", response_model=AskResponse, dependencies=_API_KEY_DEP)
 async def ask_endpoint(request: AskRequest, http_request: Request = None):
     """
-    AI endpoint — Phase 1B: routes through brain_gateway_internal()
-    Phase 12: X-Tenant-ID extracted from header; full response contract returned.
-
-    Backward compatible with V2.0 API format.
-
-    Flow:
-        User Request → normalize_from_ai_router()
-                     → brain_gateway_internal()
-                     → orchestrator → engines → LLM synthesis → response
+    ⛔ DEPRECATED [2026-04-14] — هذا الـ endpoint مؤقوف بـ USE_LEGACY_ENDPOINTS=false.
+    استخدم POST /api/v1/ask (ai_assistant_api.py) بدلاً من هذا.
     """
     try:
+        if not _USE_LEGACY_ENDPOINTS:
+            raise HTTPException(
+                status_code=410,
+                detail="⛔ LEGACY_ENDPOINT_DISABLED: استخدم POST /api/v1/ask — هذا الـ endpoint مؤقوف (USE_LEGACY_ENDPOINTS=false)",
+            )
+
         from brain_gateway_internal import normalize_from_ai_router, brain_gateway_internal
 
         # Phase 12: extract tenant_id from header (required by gateway)
@@ -520,18 +528,17 @@ class AnalyticsQueryResponse(BaseModel):
 @router.post("/ai/query", response_model=AnalyticsQueryResponse)
 async def ai_analytics_query(request: Request, query_request: AnalyticsQueryRequest):
     """
-    DISABLED — Phase 12 Security Enforcement.
-
-    هذا الـ endpoint أُغلق نهائياً لأنه يتجاوز brain_gateway_internal:
-    - كان يستدعي execute_ai_query مباشرةً (bypass كامل).
-    - لا يمر عبر orchestrator أو أي طبقة حماية.
-    - يُعيد 410 Gone دائماً.
-
-    الحل البديل: استخدم POST /api/v1/ask مع سؤالك الطبيعي.
+    ⛔ DEPRECATED [2026-04-14] — مُغلق نهائياً (USE_LEGACY_ENDPOINTS=false).
+    كان يتجاوز brain_gateway_internal — خطر أمني. استخدم POST /api/v1/ask.
     """
     logger.warning(
-        f"⛔ [PHASE12] محاولة وصول إلى /ai/query المغلق — question={str(query_request.question)[:80]}"
+        f"⛔ [LEGACY] محاولة وصول إلى /ai/query المغلق — question={str(query_request.question)[:80]}"
     )
+    if not _USE_LEGACY_ENDPOINTS:
+        raise HTTPException(
+            status_code=410,
+            detail="⛔ LEGACY_ENDPOINT_DISABLED: /ai/query مغلق (USE_LEGACY_ENDPOINTS=false). استخدم POST /api/v1/ask.",
+        )
     raise HTTPException(
         status_code=410,
         detail=(

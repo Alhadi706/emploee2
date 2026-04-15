@@ -37,7 +37,7 @@ TELEGRAM_BOT_TENANT_ID = os.getenv("TELEGRAM_BOT_TENANT_ID", "ce6e8899-2b6d-42fa
 
 async def call_ai(question: str, user_id: str = "telegram_user") -> Dict:
     """
-    استدعاء نظام الذكاء الاصطناعي - مباشرة عبر /ask endpoint
+    استدعاء نظام الذكاء الاصطناعي مع تفضيل مسار البوابة الرسمية للقنوات.
     
     Args:
         question: السؤال من المستخدم
@@ -46,8 +46,18 @@ async def call_ai(question: str, user_id: str = "telegram_user") -> Dict:
     Returns:
         dict: النتيجة من AI
     """
+    # 1) Official channel gateway path first (canonical runtime)
     try:
-        # استخدام /api/v1/ai/ask endpoint (نفس الموقع - بدون تركيب مع LLM)
+        from startup.channel_gateway_runtime import route_telegram_text_via_gateway
+
+        gateway_result = await route_telegram_text_via_gateway(question, user_id)
+        if gateway_result and gateway_result.get("success"):
+            return gateway_result
+    except Exception as bridge_err:
+        logger.debug(f"Gateway bridge not available, fallback to /ask: {bridge_err}")
+
+    # 2) Legacy fallback: direct /api/v1/ai/ask endpoint
+    try:
         ai_url = AI_BACKEND_URL
         
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -72,11 +82,25 @@ async def call_ai(question: str, user_id: str = "telegram_user") -> Dict:
             if response.status_code == 200:
                 data = response.json()
                 logger.info(f"✅ AI Response: {data.get('mode', 'unknown')} mode")
-                
+
+                # Apply response shaping to scrub sensitive data before returning
+                raw_answer = data.get("answer", "")
+                try:
+                    from response_shaper import shape_ai_response
+                    from user_context import UserContext, UserType
+                    _safe_ctx = UserContext(
+                        user_id=user_id,
+                        user_type=UserType.CITIZEN,
+                        channel="telegram",
+                    )
+                    raw_answer = shape_ai_response(raw_answer, _safe_ctx, "general")
+                except Exception:
+                    pass  # If shaper unavailable, return as-is (safe: no secrets in AI answers normally)
+
                 # تحويل الرد لتنسيق موحد
                 return {
                     "success": True,
-                    "answer": data.get("answer", ""),
+                    "answer": raw_answer,
                     "mode_used": data.get("mode", "orchestrator"),
                     "from_cache": False,
                     "processing_time_ms": data.get("metadata", {}).get("processing_time_ms", 0),

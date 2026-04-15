@@ -15,13 +15,15 @@ Created: 2026-03-17
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import logging
 from datetime import datetime
 import json
+
+from core.api_key_auth import require_staff_api_key
 
 from ai_orchestrator.llm_manager import LLMManager
 from ai_orchestrator.sql_engine import SQLEngine
@@ -422,7 +424,11 @@ async def save_conversation(
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @router.post("/ask", response_model=AIResponse)
-async def ai_ask(request: AIRequest, http_request: Request = None):
+async def ai_ask(
+    request: AIRequest,
+    http_request: Request = None,
+    _=Depends(require_staff_api_key),
+):
     """
     Phase 1B → Phase 12: هذا الـ endpoint يُمرِّر الطلب عبر brain_gateway_internal().
     Phase 12: X-Tenant-ID extracted from header; full response contract returned.
@@ -433,6 +439,11 @@ async def ai_ask(request: AIRequest, http_request: Request = None):
     _start = _dt.now()
 
     try:
+        raise HTTPException(
+            status_code=410,
+            detail="LEGACY_ENDPOINT_DISABLED: استخدم POST /api/v1/ask فقط.",
+        )
+
         from brain_gateway_internal import normalize_from_hybrid_ai_router, brain_gateway_internal
 
         # Phase 12: extract tenant_id from header (required by gateway)
@@ -445,14 +456,27 @@ async def ai_ask(request: AIRequest, http_request: Request = None):
                 detail="TENANT_ID_REQUIRED: يجب إرسال X-Tenant-ID في كل طلب",
             )
 
-        logger.info(f"📡 [/api/v1/ai/ask] Phase 12 question={request.question[:80]} user={request.user_id}")
+        effective_user_id = str(
+            request.user_id
+            or (http_request.headers.get("X-User-ID") if http_request else None)
+            or "api_user"
+        )
+        context_payload = dict(request.context) if isinstance(request.context, dict) else {}
+        if http_request is not None:
+            hdr_user_role = http_request.headers.get("X-User-Role")
+            if hdr_user_role and not context_payload.get("user_role"):
+                context_payload["user_role"] = hdr_user_role
+            if http_request.headers.get("X-User-ID") and not context_payload.get("user_id"):
+                context_payload["user_id"] = http_request.headers.get("X-User-ID")
+
+        logger.info(f"📡 [/api/v1/ai/ask] Phase 12 question={request.question[:80]} user={effective_user_id}")
 
         request_data = {
             "question":  request.question,
-            "user_id":   str(request.user_id or "api_user"),
+            "user_id":   effective_user_id,
             "tenant_id": tenant_id,
-            "context":   request.context,
-            "channel":   request.context.get("channel", "api") if isinstance(request.context, dict) else "api",
+            "context":   context_payload,
+            "channel":   context_payload.get("channel", "api"),
         }
         norm = normalize_from_hybrid_ai_router(request_data)
 
@@ -513,6 +537,8 @@ async def ai_ask(request: AIRequest, http_request: Request = None):
             data=result.get("data"),
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"❌ [/api/v1/ai/ask] error: {e}", exc_info=True)
         from datetime import datetime as _dt2
@@ -553,7 +579,11 @@ async def ai_ask_stream(request: AIRequest):
 
 
 @router.post("/report", response_model=AIResponse)
-async def generate_report(request: ReportRequest, http_request: Request):
+async def generate_report(
+    request: ReportRequest,
+    http_request: Request,
+    _=Depends(require_staff_api_key),
+):
     """
     Phase 12: redirected to brain_gateway_internal.
 

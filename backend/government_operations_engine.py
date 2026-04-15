@@ -200,19 +200,21 @@ class MaintenanceTask:
     asset_category: str
     region_id: int
     
-    # Priority and scheduling
+    # Priority
     priority: TaskPriority
-    scheduled_date: Optional[datetime] = None
-    deadline: Optional[datetime] = None
-    
-    # Assignment
+
+    # Assignment (required — must precede optional fields)
     assigned_entity_id: str
     assigned_entity_name: str
-    assigned_technician: Optional[str] = None
-    
-    # Status
+
+    # Status (required — must precede optional fields)
     status: TaskStatus
     workflow_stage: WorkflowStage
+
+    # Scheduling (optional)
+    scheduled_date: Optional[datetime] = None
+    deadline: Optional[datetime] = None
+    assigned_technician: Optional[str] = None
     completion_percentage: int = 0
     
     # Work details

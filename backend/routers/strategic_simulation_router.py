@@ -993,10 +993,9 @@ async def health_check(engine: StrategicSimulationEngine = Depends(get_engine)):
 
 
 # ============================================================================
-# ERROR HANDLERS
+# ERROR HANDLERS (moved to app level — APIRouter does not support exception_handler)
 # ============================================================================
 
-@router.exception_handler(ValueError)
 async def value_error_handler(request, exc):
     """Handle validation errors"""
     return JSONResponse(
@@ -1008,7 +1007,6 @@ async def value_error_handler(request, exc):
     )
 
 
-@router.exception_handler(Exception)
 async def generic_error_handler(request, exc):
     """Handle unexpected errors"""
     logger.error(f"Unexpected error: {str(exc)}")

@@ -30,6 +30,13 @@ import time
 import uuid
 from datetime import datetime
 
+try:
+    from core.api_key_auth import require_staff_api_key
+    _AI_API_KEY_DEP = [Depends(require_staff_api_key)]
+except ImportError:
+    _AI_API_KEY_DEP = []
+    logging.warning("⚠️ [AI Assistant] api_key_auth not found — /ask is UNPROTECTED")
+
 # Import AI components
 from ai_model_router import get_ai_router, TaskType
 from knowledge_memory_engine import KnowledgeMemoryEngine
@@ -132,12 +139,19 @@ class AssistantResponse(BaseModel):
     report: Optional[Dict[str, Any]] = None      # Phase 15: structured analytical report
     # Phase 13D: structured error — replaces all hardcoded fallback text
     error: Optional[Dict[str, Any]] = None  # {code, message, details} or null
+    # Sprint 0: BrainResponse contract fields — wired from brain_gateway_internal
+    source: Optional[str] = None                    # sql|tool|spatial|monitoring|llm_fallback
+    evidence: Optional[List[Dict[str, Any]]] = None # real DB records
+    entities: Optional[List[Dict[str, Any]]] = None # {type, id, name}
+    actions: Optional[List[Dict[str, Any]]] = None  # {type, label, policy, payload}
+    alerts: Optional[List[Dict[str, Any]]] = None   # active monitoring alerts
+    answer: Optional[str] = None                    # alias for response (frontend compat)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # MAIN ASK ENDPOINT
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-@router.post("/ask", response_model=AssistantResponse)
+@router.post("/ask", response_model=AssistantResponse, dependencies=_AI_API_KEY_DEP)
 async def ask_assistant(request: AskRequest, http_request: Request):
     """
     Main AI assistant endpoint — Phase 1B: routes through brain_gateway_internal()
@@ -165,7 +179,8 @@ async def ask_assistant(request: AskRequest, http_request: Request):
             "question":             request.question,
             "tenant_id":            tenant_id,
             "user_id":              "api_user",
-            "role":                 "unknown",
+            # D1.5 Fix 1: read role from X-User-Role header (falls back to "unknown")
+            "role":                 http_request.headers.get("X-User-Role", "unknown"),
             # هوية المشروع
             "project_id":           request.project_id,
             "project_name":         request.project_name,
@@ -229,6 +244,8 @@ async def ask_assistant(request: AskRequest, http_request: Request):
             "intent":              meta.get("intent"),
             "grounded":            meta.get("grounded"),
             "source":              meta.get("source"),
+            "user_role":           meta.get("user_role"),
+            "entity_type":         meta.get("entity_type"),
             "memory_reused":       meta.get("memory_reused", False),
             "memory_trace_id":     meta.get("memory_trace_id"),
             "memory_reuse_reason": meta.get("memory_reuse_reason"),
@@ -251,6 +268,7 @@ async def ask_assistant(request: AskRequest, http_request: Request):
 
         return AssistantResponse(
             response=response_text,
+            answer=response_text,
             model_used=meta.get("llm_provider", "groq"),
             latency_ms=latency_ms,
             map_actions=map_actions if map_actions else None,
@@ -258,11 +276,17 @@ async def ask_assistant(request: AskRequest, http_request: Request):
             spatial_insights=spatial_insights,
             confidence=result.get("confidence", 0.95),
             metadata=brain_meta,
-            decision=result.get("decision"),       # Phase 10: rule-derived decision
-            prediction=result.get("prediction"),    # Phase 11A: trend prediction
-            simulation=result.get("simulation"),    # Phase 11B: controlled scenario
-            report=result.get("report"),            # Phase 15: structured analytical report
+            decision=result.get("decision"),
+            prediction=result.get("prediction"),
+            simulation=result.get("simulation"),
+            report=result.get("report"),
             error=None,
+            # Sprint 0: BrainResponse contract fields
+            source=result.get("source"),
+            evidence=result.get("evidence") or [],
+            entities=result.get("entities") or [],
+            actions=result.get("actions") or [],
+            alerts=result.get("alerts") or [],
         )
 
     except Exception as e:

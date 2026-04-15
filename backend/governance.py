@@ -383,6 +383,46 @@ def get_client_ip(request: Request) -> str:
     return "unknown"
 
 
+def _normalize_role_name(raw_role: Optional[str]) -> str:
+    """Normalize incoming role labels to a stable uppercase form."""
+    role = str(raw_role or "").strip().upper()
+    if not role:
+        return UserRole.VIEWER.value
+
+    # Keep governance roles + common HR/API labels used by existing routers.
+    if role in {"ADMIN", "OPERATOR", "VIEWER", "HR", "EMPLOYEE", "EXECUTIVE"}:
+        return role
+    return UserRole.VIEWER.value
+
+
+async def get_current_user(request: Request) -> Dict[str, str]:
+    """
+    FastAPI dependency for current user context.
+
+    This is a minimal compatibility layer required by routers importing
+    get_current_user from governance.py.
+    """
+    user_id = extract_user_id_from_request(request)
+    header_role = request.headers.get("X-User-Role") or request.headers.get("X-Role")
+
+    if header_role:
+        role = _normalize_role_name(header_role)
+        return {"user_id": user_id, "role": role}
+
+    role = UserRole.VIEWER.value
+    try:
+        from db import get_pool
+        pool = get_pool()
+        if pool is not None:
+            db_role = await get_user_role(pool, user_id)
+            role = _normalize_role_name(getattr(db_role, "value", db_role))
+    except Exception as e:
+        # Keep auth compatibility path non-blocking.
+        logger.debug(f"get_current_user fallback to VIEWER for {user_id}: {e}")
+
+    return {"user_id": user_id, "role": role}
+
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # ROLE-BASED ACCESS DECORATORS (for FastAPI endpoints)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

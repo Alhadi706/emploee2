@@ -17,7 +17,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from db import get_pool
-from governance import get_current_user, require_role_access
+from governance import get_current_user
 import finance_core
 import logging
 

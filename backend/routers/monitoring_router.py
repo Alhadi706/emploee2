@@ -133,7 +133,7 @@ class DashboardResponse(BaseModel):
 # ============================================================================
 
 router = APIRouter(
-    prefix="/api/v1/system",
+    prefix="/api/v1/monitoring",
     tags=["monitoring", "observability"]
 )
 

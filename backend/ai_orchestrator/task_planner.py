@@ -354,6 +354,7 @@ class TaskPlanner:
                 "no_data":        True,
                 "original_question": (intent.entities or {}).get("question", ""),
                 "original_intent":   intent.to_dict(),
+                "unmapped_domain":   (intent.metadata or {}).get("unmapped_domain"),
             }
         )
 

@@ -21,9 +21,78 @@
 import uuid
 import time
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Literal
+
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("brain.gateway")
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# عقد الاستجابة الموحد — Sprint 0
+# الحقول السبعة الإلزامية لكل استجابة تصدر من الدماغ.
+# أي engine يعيد نتيجة يجب أن تكون قابلة للتحويل لهذا النموذج.
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+class BrainResponse(BaseModel):
+    """
+    عقد الاستجابة الموحد للدماغ الرقمي.
+    يُستخدم كمرجع للتحقق من اكتمال المخرجات في جميع مسارات التنفيذ.
+
+    الحقول:
+      answer      — النص المقروء للمستخدم (None = لم يُولَّد بعد)
+      source      — مصدر الإجابة: sql | tool | spatial | monitoring | llm_fallback
+      evidence    — السجلات الحقيقية التي تستند إليها الإجابة
+      entities    — الكيانات المستخرجة: {type, id, name}
+      map_actions — أوامر الخريطة: {type: highlight|zoom|buffer, params}
+      actions     — الأفعال المقترحة: {type, label, policy: auto|approval|blocked, payload}
+      alerts      — التنبيهات النشطة المرتبطة بهذه الإجابة
+    """
+
+    answer: Optional[str] = None
+    source: Literal["sql", "tool", "spatial", "monitoring", "llm_fallback", "memory_reuse"] = "llm_fallback"
+    evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    entities: List[Dict[str, Any]] = Field(default_factory=list)
+    map_actions: List[Dict[str, Any]] = Field(default_factory=list)
+    actions: List[Dict[str, Any]] = Field(default_factory=list)
+    alerts: List[Dict[str, Any]] = Field(default_factory=list)
+
+    @classmethod
+    def from_orchestrator_result(cls, result: Dict[str, Any]) -> "BrainResponse":
+        """
+        يحوّل نتيجة orchestrator الخام إلى BrainResponse.
+        يُستخدم للتحقق والتطبيع فقط — لا يُعدّل البيانات الأصلية.
+        """
+        meta = result.get("metadata", {}) or {}
+        raw_source = meta.get("source") or result.get("source") or "llm_fallback"
+
+        # تطبيع source إلى قيمة صحيحة
+        source_map = {
+            "db": "sql", "sql": "sql", "grounded_sql": "sql",
+            "tool": "tool", "tools": "tool",
+            "spatial": "spatial", "gis": "spatial",
+            "monitoring": "monitoring", "alerts": "monitoring",
+            "memory_reuse": "memory_reuse",
+        }
+        normalized_source = source_map.get(str(raw_source).lower(), "llm_fallback")
+
+        # استخراج الأدلة من data إذا كانت قائمة سجلات
+        raw_data = result.get("data")
+        evidence: List[Dict[str, Any]] = []
+        if isinstance(raw_data, list):
+            evidence = [r if isinstance(r, dict) else {"value": r} for r in raw_data[:50]]
+        elif isinstance(raw_data, dict) and raw_data.get("rows"):
+            evidence = raw_data["rows"][:50]
+
+        return cls(
+            answer=result.get("response") or result.get("answer"),
+            source=normalized_source,  # type: ignore[arg-type]
+            evidence=evidence,
+            entities=result.get("entities", []),
+            map_actions=result.get("map_actions", []),
+            actions=result.get("actions", []),
+            alerts=result.get("alerts", []),
+        )
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -119,6 +188,42 @@ def _build_workspace_context_string(raw: Dict[str, Any]) -> Optional[str]:
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# DEBUG TRACE — Execution path tracking
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+class DebugTrace:
+    """Captures complete execution path for debugging"""
+    def __init__(self):
+        self.detected_intent = None
+        self.matched_keywords = []
+        self.selected_tool = None
+        self.sql_executed = False
+        self.sql_query = None
+        self.db_result_count = 0
+        self.response_source = None  # SQL, TOOL, LLM_FALLBACK, LLM_NO_DATA
+        self.fallback_reason = None  # no_intent_match, no_tool, query_failed, no_data
+        self.execution_steps = []
+        self.errors = []
+
+    def add_step(self, step: str):
+        self.execution_steps.append(step)
+
+    def to_dict(self):
+        return {
+            "detected_intent": self.detected_intent,
+            "matched_keywords": self.matched_keywords,
+            "selected_tool": self.selected_tool,
+            "sql_executed": self.sql_executed,
+            "sql_query": self.sql_query,
+            "db_result_count": self.db_result_count,
+            "response_source": self.response_source,
+            "fallback_reason": self.fallback_reason,
+            "execution_steps": self.execution_steps,
+            "errors": self.errors,
+        }
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # الطلب المعياري الداخلي
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -153,6 +258,8 @@ class NormalizedBrainRequest:
         raw = context or {}
         self.context: Dict[str, Any] = {
             "tenant_id":          self.tenant_id,
+            # D1.5 Fix 1: user_role wired into context so orchestrator/synthesizer can use it
+            "user_role":           self.role,
             "project_id":          raw.get("project_id"),
             "project_name":        raw.get("project_name"),
             "site_id":             raw.get("site_id"),
@@ -178,6 +285,9 @@ class NormalizedBrainRequest:
             "workspace_context":   _build_workspace_context_string(raw),
             # Phase 15: وضع التقرير — short أو detailed
             "report_mode":         raw.get("report_mode", "short"),
+            # Spatial context: lat/lon for location-based queries
+            "lat":                 raw.get("lat"),
+            "lon":                 raw.get("lon"),
             # S9.1: spatial broker keys — passed through if present in raw context
             "drawn_polygon":       raw.get("drawn_polygon") or raw.get("polygon") or raw.get("aoi_polygon"),
             "polygon":             raw.get("polygon") or raw.get("drawn_polygon"),
@@ -355,6 +465,67 @@ def normalize_from_hybrid_ai_router(request_data: Dict[str, Any]) -> NormalizedB
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# D1.5 Fix 2: Institutional Context Enrichment Helper
+# Queries tenants → institution_registry + tenant_department_activations
+# Injects entity_type, registry_entity_id, activated_departments into context.
+# Non-fatal: any DB error is logged and skipped silently.
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+async def _enrich_institutional_context(pool, tenant_id: str) -> Dict[str, Any]:
+    """
+    Returns: {entity_type, registry_entity_id, activated_departments}
+    activated_departments = list of {code, name_ar, route, status}
+    """
+    result: Dict[str, Any] = {
+        "entity_type": None,
+        "registry_entity_id": None,
+        "activated_departments": [],
+    }
+    if not pool or not tenant_id:
+        return result
+    try:
+        async with pool.acquire() as conn:
+            # Query 1: tenant → institution_registry join
+            row = await conn.fetchrow(
+                """
+                SELECT t.registry_entity_id, ir.entity_type
+                FROM public.tenants t
+                LEFT JOIN public.institution_registry ir
+                       ON t.registry_entity_id::text = ir.registry_id::text
+                WHERE t.tenant_id = $1
+                """,
+                tenant_id,
+            )
+            if row:
+                result["registry_entity_id"] = str(row["registry_entity_id"]) if row["registry_entity_id"] else None
+                result["entity_type"] = row["entity_type"]
+
+            # Query 2: activated departments
+            rows = await conn.fetch(
+                """
+                SELECT dc.department_code, dc.name_ar, dc.frontend_route, da.status
+                FROM public.tenant_department_activations da
+                JOIN public.platform_department_catalog dc ON da.catalog_id = dc.catalog_id
+                WHERE da.tenant_id = $1 AND da.status != 'suspended'
+                ORDER BY dc.display_order
+                """,
+                tenant_id,
+            )
+            result["activated_departments"] = [
+                {
+                    "code": r["department_code"],
+                    "name_ar": r["name_ar"],
+                    "route": r["frontend_route"],
+                    "status": r["status"],
+                }
+                for r in rows
+            ]
+    except Exception as exc:
+        logger.warning(f"⚠️ [BRAIN_GATEWAY] institutional enrichment failed (non-fatal): {exc}")
+    return result
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # نقطة الدخول الداخلية الموحدة
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -373,6 +544,10 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
       - منطق اللغة أو الـ prompt
     """
     t0 = time.time()
+    
+    # ━━━ Initialize DEBUG TRACE ━━━
+    debug_trace = DebugTrace()
+    debug_trace.add_step("initialized")
 
     # ━━━ سجل الاستقبال ━━━
     if not norm.tenant_id:
@@ -396,6 +571,23 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
 
         pool = get_db_pool()
         ai_router = get_ai_router()
+
+        # ━━━ D1.5 Fix 2: Institutional Context Enrichment ━━━
+        # Runs once per request, non-fatal. Injects entity_type, registry_entity_id,
+        # activated_departments into norm.context so orchestrator + synthesizer can use them.
+        try:
+            _inst = await _enrich_institutional_context(pool, norm.tenant_id)
+            if _inst.get("entity_type"):
+                norm.context["entity_type"]            = _inst["entity_type"]
+                norm.context["registry_entity_id"]     = _inst["registry_entity_id"]
+                norm.context["activated_departments"]  = _inst["activated_departments"]
+                logger.info(
+                    f"🏛️ [BRAIN_GATEWAY] inst context: entity_type={_inst['entity_type']} "
+                    f"depts={len(_inst['activated_departments'])}"
+                )
+        except Exception as _inst_exc:
+            logger.warning(f"⚠️ [BRAIN_GATEWAY] inst enrichment outer failed: {_inst_exc}")
+        # ━━━ END D1.5 Fix 2 ━━━
 
         # ━━━ pre-plan سريع لدعم Phase 9 memory rules ━━━
         pre_intent = None
@@ -494,6 +686,8 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
                 "source_endpoint": norm.source_endpoint,
                 "channel":         norm.channel,
                 "tenant_id":       norm.tenant_id,
+                "user_role":       norm.role,
+                "entity_type":     norm.context.get("entity_type"),
                 "orchestrator":    True,
                 "gateway":         "brain_gateway_internal",
                 "intent":          intent_type,
@@ -525,6 +719,49 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
                     result["report"] = _report
             except Exception as _re:
                 logger.warning(f"⚠️ [BRAIN_GATEWAY] report (reuse path) failed: {_re}")
+
+            # ━━━ Spatial Enrichment (reuse path): inject map_actions for location questions ━━━
+            try:
+                from ai_orchestrator.spatial_enrichment import enrich_with_spatial
+                result = enrich_with_spatial(
+                    question=norm.question,
+                    context=norm.context or {},
+                    result=result,
+                )
+            except Exception as _spatial_exc:
+                logger.warning(f"⚠️ [BRAIN_GATEWAY] spatial enrichment (reuse path) failed: {_spatial_exc}")
+            # ━━━ END Spatial Enrichment (reuse path) ━━━
+            
+            # ━━━ DEBUG TRACE: Add to result metadata (reuse path) ━━━
+            debug_trace.response_source = "memory_reuse"
+            debug_trace.detected_intent = result.get("metadata", {}).get("intent", "unknown")
+            debug_trace.selected_tool = result.get("metadata", {}).get("source", "unknown")
+            debug_trace.db_result_count = result.get("metadata", {}).get("rows_count", 0)
+            debug_trace.add_step("memory_reuse_path_debug_added")
+            logger.info(f"🔧 [DEBUG_TRACE] Reuse path - intent={debug_trace.detected_intent}, tool={debug_trace.selected_tool}")
+            if "metadata" not in result:
+                result["metadata"] = {}
+            result["metadata"]["debug_trace"] = debug_trace.to_dict()
+            logger.info(f"🔧 [DEBUG_TRACE] Added to metadata: {list(debug_trace.to_dict().keys())}")
+
+            # ━━━ Sprint 0: Apply BrainResponse contract (reuse path) ━━━
+            try:
+                brain_resp = BrainResponse.from_orchestrator_result(result)
+                result["source"] = brain_resp.source
+                if brain_resp.evidence and not result.get("evidence"):
+                    result["evidence"] = brain_resp.evidence
+                if brain_resp.entities and not result.get("entities"):
+                    result["entities"] = brain_resp.entities
+                if brain_resp.actions and not result.get("actions"):
+                    result["actions"] = brain_resp.actions
+                if brain_resp.alerts and not result.get("alerts"):
+                    result["alerts"] = brain_resp.alerts
+                if brain_resp.answer and not result.get("answer"):
+                    result["answer"] = brain_resp.answer
+                result["metadata"]["brain_response_source"] = brain_resp.source
+            except Exception as _br_exc:
+                logger.warning(f"⚠️ [BRAIN_RESPONSE] reuse path normalization failed (non-fatal): {_br_exc}")
+            # ━━━ END Sprint 0 ━━━
 
             logger.info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
             return result
@@ -636,6 +873,87 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
             user_id=norm.user_id,
             context=norm.context,
         )
+        
+        # ━━━ DEBUG TRACE: Capture orchestrator result info ━━━
+        if result.get("metadata"):
+            meta = result["metadata"]
+            debug_trace.detected_intent = meta.get("intent", "unknown")
+            debug_trace.matched_keywords = meta.get("matched_keywords", [])
+            debug_trace.selected_tool = meta.get("source", meta.get("tools_used", ["unknown"])[0] if meta.get("tools_used") else "unknown")
+            debug_trace.response_source = meta.get("source", "unknown")
+            debug_trace.db_result_count = meta.get("rows_count", 0)
+            
+            # Determine fallback reason
+            if meta.get("no_data"):
+                debug_trace.fallback_reason = "no_data"
+            elif meta.get("grounded") is False:
+                debug_trace.fallback_reason = "no_grounded_data"
+            elif "llm_fallback" in str(meta.get("source", "")):
+                debug_trace.fallback_reason = "query_failed"
+            elif debug_trace.response_source == "llm_no_data":
+                debug_trace.fallback_reason = "no_data"
+                
+        debug_trace.add_step(f"orchestrator_completed: intent={debug_trace.detected_intent}")
+
+        # ━━━ D1.5 Fix 3: Operational Action Emission ━━━
+        # Rule-based structured actions injected AFTER orchestrator text response.
+        # Merge with any existing map_actions from orchestrator/engines.
+        try:
+            from ai_orchestrator.operational_action_emitter import emit_operational_actions
+            _emitted = emit_operational_actions(
+                intent_type=intent_type,
+                question=norm.question,
+                context=norm.context,
+                exec_result=result,
+            )
+            if _emitted:
+                existing = result.get("map_actions") or []
+                # De-duplicate by type+route — existing (grounded) actions take priority
+                existing_keys = {(a.get("type"), a.get("route")) for a in existing}
+                new_actions = [a for a in _emitted if (a.get("type"), a.get("route")) not in existing_keys]
+                result["map_actions"] = existing + new_actions
+                result["actions"] = result["map_actions"]  # sync both keys
+                logger.info(f"🎯 [BRAIN_GATEWAY] emitted {len(new_actions)} operational actions")
+
+                # ━━━ D3: Text-Action Alignment ━━━
+                # If response was a blind no-data text AND we have actions, append a
+                # short Arabic note so text and actions are not contradictory.
+                _response_text = result.get("response", "")
+                _is_no_data_text = (
+                    result.get("source") == "llm_no_data"
+                    or result.get("metadata", {}).get("no_data") is True
+                    or (
+                        "لا ت" in _response_text
+                        and len(_response_text) < 120
+                        and not any(
+                            kw in _response_text
+                            for kw in ["يمكنك", "توجّه", "انتقل", "قسم", "تقرير"]
+                        )
+                    )
+                )
+                if _is_no_data_text and new_actions:
+                    try:
+                        from ai_orchestrator.grounding_context_builder import build_grounding_context_block
+                        _ctx_block = build_grounding_context_block(
+                            norm.context, map_actions=new_actions
+                        )
+                        _action_labels = [
+                            a.get("label") or a.get("route", "")
+                            for a in new_actions[:2]
+                        ]
+                        _action_hint = "، ".join(filter(None, _action_labels))
+                        if _action_hint:
+                            result["response"] = (
+                                _response_text.rstrip(".")
+                                + f". يمكنك فتح: {_action_hint}."
+                            )
+                            logger.info("🔗 [BRAIN_GATEWAY] text-action alignment applied")
+                    except Exception as _align_exc:
+                        logger.debug(f"[BRAIN_GATEWAY] text-action alignment skipped: {_align_exc}")
+                # ━━━ END D3 Text-Action Alignment ━━━
+        except Exception as _emit_exc:
+            logger.warning(f"⚠️ [BRAIN_GATEWAY] action emission failed (non-fatal): {_emit_exc}")
+        # ━━━ END D1.5 Fix 3 ━━━
 
         # ━━━ S9.1: propagate broker_context into result.data so synthesizer sees it ━━━
         if norm.context.get("broker_context"):
@@ -751,6 +1069,8 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
             "source_endpoint": norm.source_endpoint,
             "channel":         norm.channel,
             "tenant_id":       norm.tenant_id,
+            "user_role":       norm.role,
+            "entity_type":     norm.context.get("entity_type"),
             "orchestrator":    True,
             "gateway":         "brain_gateway_internal",
             "memory_reused":   False,
@@ -798,6 +1118,59 @@ async def brain_gateway_internal(norm: NormalizedBrainRequest) -> Dict[str, Any]
 
         if report is not None:
             result["report"] = report
+
+        # ━━━ Spatial Enrichment: inject geometry into map_actions for location questions ━━━
+        try:
+            from ai_orchestrator.spatial_enrichment import enrich_with_spatial
+            result = enrich_with_spatial(
+                question=norm.question,
+                context=norm.context or {},
+                result=result,
+            )
+        except Exception as _spatial_exc:
+            logger.warning(f"⚠️ [BRAIN_GATEWAY] spatial enrichment failed (non-fatal): {_spatial_exc}")
+        # ━━━ END Spatial Enrichment ━━━
+        
+        # ━━━ DEBUG TRACE: Add to result metadata ━━━
+        if "metadata" not in result:
+            result["metadata"] = {}
+        result["metadata"]["debug_trace"] = debug_trace.to_dict()
+        debug_trace.add_step("returning_result")
+
+        # ━━━ Sprint 0: Apply BrainResponse contract ━━━
+        # Validates + normalizes the result before returning to the endpoint.
+        # Injects: source (canonical), evidence, entities, actions, alerts
+        # Non-fatal: never blocks the response.
+        try:
+            brain_resp = BrainResponse.from_orchestrator_result(result)
+            # source: normalize from raw db/tool/gis → canonical sql/tool/spatial/…
+            result["source"] = brain_resp.source
+            # evidence: flat list of real DB records the answer is based on
+            if brain_resp.evidence and not result.get("evidence"):
+                result["evidence"] = brain_resp.evidence
+            # entities: extracted {type, id, name} objects
+            if brain_resp.entities and not result.get("entities"):
+                result["entities"] = brain_resp.entities
+            # actions: structured actions with policy (auto|approval|blocked)
+            if brain_resp.actions and not result.get("actions"):
+                result["actions"] = brain_resp.actions
+            # alerts: active monitoring alerts relevant to this answer
+            if brain_resp.alerts and not result.get("alerts"):
+                result["alerts"] = brain_resp.alerts
+            # answer: canonical text field alongside legacy "response"
+            if brain_resp.answer and not result.get("answer"):
+                result["answer"] = brain_resp.answer
+            result["metadata"]["brain_response_source"] = brain_resp.source
+            logger.info(
+                f"🧠 [BRAIN_RESPONSE] source={brain_resp.source} "
+                f"evidence={len(brain_resp.evidence)} "
+                f"entities={len(brain_resp.entities)} "
+                f"actions={len(brain_resp.actions)} "
+                f"alerts={len(brain_resp.alerts)}"
+            )
+        except Exception as _br_exc:
+            logger.warning(f"⚠️ [BRAIN_RESPONSE] BrainResponse normalization failed (non-fatal): {_br_exc}")
+        # ━━━ END Sprint 0 ━━━
 
         return result
 

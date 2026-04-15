@@ -97,6 +97,13 @@ class AIOrchestrator:
             
             intent = self.intent_engine.detect(question, context)
             logger.info(f"🎯 Intent detected: {intent.intent_type.value} (confidence: {intent.confidence:.2f})")
+
+            # Intent trace for downstream synthesizer/debug path
+            context["matched_keywords"] = (intent.metadata or {}).get("matched_keywords") or [
+                (intent.metadata or {}).get("match")
+            ] if (intent.metadata or {}).get("match") else []
+            if (intent.metadata or {}).get("unmapped_domain"):
+                context["unmapped_domain"] = (intent.metadata or {}).get("unmapped_domain")
             
             # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             # STAGE 2: TASK PLANNING
@@ -162,6 +169,7 @@ class AIOrchestrator:
                 "metadata": {
                     "intent": intent.intent_type.value,
                     "intent_confidence": intent.confidence,
+                    "matched_keywords": context.get("matched_keywords", []),
                     "execution_success": synthesis_result.get("success", True),
                     "tools_used": intent.suggested_tools,
                     "processing_time_ms": round(total_time, 2),
@@ -416,11 +424,11 @@ class AIOrchestrator:
             # Create context-aware prompt
             user_id = context.get("user_id", "anonymous")
             
-            prompt = f"""أنت "الراصد"، العقل الرقمي السيادي لبلدية طرابلس، متخصص في تحليل البيانات المكانية والمالية وإدارة المشاريع.
+            prompt = f"""أنت مساعد تحليلي تشغيلي لبلدية طرابلس، متخصص في تحليل البيانات المكانية والمالية وإدارة المشاريع.
 
 سؤال المستخدم: {question}
 
-قدم إجابة واضحة ومفيدة بالعربية. تحدث بأسلوب بشري مهني، وإذا سُئلت عن اسمك فعرّف نفسك بشكل طبيعي."""
+قدم إجابة واضحة ومفيدة بالعربية. تحدث بأسلوب بشري مهني، وابدأ مباشرة بالمعلومة المطلوبة دون مقدمة هوية."""
             
             llm_response = await self.llm_router.generate(
                 prompt=prompt,

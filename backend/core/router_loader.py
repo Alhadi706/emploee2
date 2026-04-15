@@ -174,6 +174,13 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "description": "Phase S12 - Future state prediction and decision tracking"
         },
         {
+            "name": "Multi-Source Satellite Engine (S13)",
+            "import_path": "gis_satellite.multi_source_api",
+            "router_var": "multi_source_router",
+            "prefix": "",
+            "description": "Phase SIC-S13 - Free multi-source satellite integration: S1/S2/Landsat/NISAR"
+        },
+        {
             "name": "GIS Analysis Routes",
             "import_path": "gis.analysis_routes",
             "router_var": "router",
@@ -439,6 +446,7 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "name": "Conversational Operations",
             "import_path": "routers.conversation_router",
             "router_var": "router",
+            "prefix": "/api/v1/conversation",
             "description": "Natural language interface for citizens and officials"
         },
         {
@@ -493,6 +501,12 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
     # ━━━ PROJECTS & COLLABORATION ━━━
     "Projects": [
         {
+            "name": "Project Deletion (Sovereign)",
+            "import_path": "routers.project_deletion_router",
+            "router_var": "router",
+            "description": "4-phase sovereign deletion: request → approve → snapshot → soft-delete → restore"
+        },
+        {
             "name": "Unified Projects Router",
             "import_path": "routers.projects_router",
             "router_var": "router",
@@ -536,7 +550,7 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "name": "Correspondence & Admin Structure",
             "import_path": "routers.correspondence_router",
             "router_var": "router",
-            "prefix": "/correspondence",
+            "prefix": "/api/v1/correspondence",
             "tags": ["Correspondence & Admin Structure"],
             "description": "Phase 7.2 - Administrative correspondence system"
         },
@@ -544,6 +558,7 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "name": "Finance Router",
             "import_path": "routers.finance_router",
             "router_var": "router",
+            "prefix": "/api/v1/finance",
             "description": "Financial management and accounting"
         },
         {
@@ -585,6 +600,12 @@ ROUTER_REGISTRY: Dict[str, List[Dict[str, Any]]] = {
             "import_path": "routers.subscription_router",
             "router_var": "router",
             "description": "License management, billing, usage quotas, module access control"
+        },
+        {
+            "name": "Department Catalog & Activation",
+            "import_path": "routers.catalog_router",
+            "router_var": "router",
+            "description": "Platform department catalog, applicability rules, tenant activation"
         },
     ],
     

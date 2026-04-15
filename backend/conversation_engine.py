@@ -804,6 +804,14 @@ async def create_citizen_report(
              datetime.now())
     
     logger.info(f"Created citizen report {report_id} - Type: {report_type}, Urgency: {urgency}")
+
+    # Publish citizen_report_created event for downstream handlers (non-blocking on failure)
+    try:
+        from case_events import publish_citizen_report_created as _publish_case_event
+        await _publish_case_event(report_id, report_type, location or "", urgency, citizen_id)
+    except Exception:
+        pass  # event publishing must never block report creation
+
     return report_id
 
 async def link_report_to_operation(db_pool, report_id: str, operation_id: str):
@@ -890,6 +898,16 @@ async def create_operation_from_report(
         
         # Link report to operation
         await link_report_to_operation(db_pool, report_id, operation_id)
+        
+        # Bridge to workflow system (create workflow_instance + first step)
+        try:
+            from case_workflow_bridge import start_citizen_case_workflow
+            await start_citizen_case_workflow(
+                db_pool, operation_id, report['report_type'],
+                report['urgency'], report['description']
+            )
+        except Exception:
+            pass  # workflow bridge must never block operation creation
         
         logger.info(f"Created operation {operation_id} from citizen report {report_id}")
         return operation_id

@@ -18,14 +18,31 @@ logger = logging.getLogger(__name__)
 class SmartQueryRouter:
     """
     موجه استعلامات مباشر من اللغة الطبيعية إلى SQL
-    
+
+    Employee naming contract (canonical for routing decisions):
+    - HR Identity Registry: hr_core.employees
+    - Workspace Assignment Registry: workspace.employees
+    - Unified read-only directory: public.v_employee_directory
+
     Features:
     - Zero LLM overhead for data queries
-    - Direct SQL execution on workspace schema  
+    - Direct SQL execution on workspace schema
     - Supports Arabic and English queries
     - Detailed logging for debugging
     """
-    
+
+    EMPLOYEE_SOURCE_HR = "hr"
+    EMPLOYEE_SOURCE_UNIFIED = "unified"
+    EMPLOYEE_SOURCE_WORKSPACE = "workspace"
+
+    EMPLOYEE_ROLE_HR = "hr"
+    EMPLOYEE_ROLE_ADMIN = "admin"
+    EMPLOYEE_ROLE_EXECUTIVE = "executive"
+
+    HR_IDENTITY_REGISTRY_TABLE = "hr_core.employees"
+    WORKSPACE_ASSIGNMENT_REGISTRY_TABLE = "workspace.employees"
+    EMPLOYEE_DIRECTORY_VIEW = "public.v_employee_directory"
+
     def __init__(self, db_pool):
         self.db_pool = db_pool
         logger.info("🎯 Smart Query Router initialized")
@@ -98,41 +115,113 @@ class SmartQueryRouter:
                 if k.lower() == c.lower():
                     return k
         return None
+
+    def _resolve_user_role(self, context: Optional[Dict[str, Any]] = None) -> str:
+        """Extract normalized role label from context payload."""
+        context = context or {}
+        role = context.get("user_role") or context.get("role")
+        if role is None and isinstance(context.get("current_user"), dict):
+            role = context.get("current_user", {}).get("role")
+        return str(role or "").strip().lower()
+
+    def _resolve_context_employee_domain(self, context: Optional[Dict[str, Any]] = None) -> str:
+        """Resolve requested employee source from context only."""
+        context = context or {}
+        module = str(context.get("module", "")).strip().lower()
+        mode = str(context.get("active_mode", "")).strip().lower()
+
+        if module == "hr" or mode == "employees":
+            return self.EMPLOYEE_SOURCE_HR
+        if mode in ("admin", "executive"):
+            return self.EMPLOYEE_SOURCE_UNIFIED
+        return self.EMPLOYEE_SOURCE_WORKSPACE
+
+    def _resolve_employee_domain(self, context: Optional[Dict[str, Any]] = None) -> str:
+        """Resolve final employee source using role policy + context intent."""
+        requested_source = self._resolve_context_employee_domain(context)
+        user_role = self._resolve_user_role(context)
+
+        # Policy first
+        if user_role in (self.EMPLOYEE_ROLE_ADMIN, self.EMPLOYEE_ROLE_EXECUTIVE):
+            return self.EMPLOYEE_SOURCE_UNIFIED
+        if user_role == self.EMPLOYEE_ROLE_HR:
+            return self.EMPLOYEE_SOURCE_HR
+
+        # Non-privileged roles cannot escalate to HR or unified.
+        if requested_source in (self.EMPLOYEE_SOURCE_HR, self.EMPLOYEE_SOURCE_UNIFIED):
+            logger.info(
+                f"🔒 [EMPLOYEE_POLICY] Downgraded source {requested_source} to workspace for role={user_role or 'unknown'}"
+            )
+        return self.EMPLOYEE_SOURCE_WORKSPACE
     
+    # ──────────────────────────────────────────────────────────────
+    # Sprint 1: role-aware column policy
+    # Roles that may see financial / budget data
+    _FINANCE_ROLES = frozenset({
+        "admin", "administrator", "superadmin",
+        "finance", "finance_manager", "financial",
+        "executive", "manager", "director",
+    })
+
+    def _role_can_see_budget(self, role: str) -> bool:
+        """True when the caller's role is allowed to receive budget figures."""
+        return str(role or "").strip().lower() in self._FINANCE_ROLES
+
     async def route_query(
-        self, 
-        question: str, 
+        self,
+        question: str,
         entities: Dict[str, Any],
-        intent_type: str = "query"
+        intent_type: str = "query",
+        context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         توجيه الاستعلام مباشرة إلى SQL
-        
+
+        Sprint 1: يقبل الآن `context` الكامل (tenant_id + role).
+        يحقن tenant_id و role في entities إذا لم يكونا موجودَين،
+        ثم يمررهما إلى جميع معالجات الاستعلام.
+
         Args:
-            question: السؤال الأصلي
-            entities: الكيانات المستخرجة من Intent Detection
+            question:    السؤال الأصلي
+            entities:    الكيانات المستخرجة من Intent Detection
             intent_type: نوع النية
-        
-        Returns:
-            نتيجة الاستعلام مع البيانات
+            context:     السياق الكامل من brain_gateway_internal (tenant_id, role, ...)
         """
+        context = context or {}
+
+        # ── Sprint 1: enforce tenant_id from context if not already in entities ──
+        if not entities.get("tenant_id") and context.get("tenant_id"):
+            entities["tenant_id"] = str(context["tenant_id"])
+
+        # ── Sprint 1: inject caller role so handlers can apply column policy ────
+        if not entities.get("role"):
+            role_raw = (
+                context.get("user_role")
+                or context.get("role")
+                or "unknown"
+            )
+            entities["role"] = str(role_raw).strip().lower()
+
         # Inject question into entities so sub-handlers can detect keywords
         entities.setdefault("question", question)
-        
+
         target = entities.get("target", "").lower()
         query_type = entities.get("query_type", "")
-        
-        logger.info(f"🎯 [SMART_ROUTER] Target: {target}, Type: {query_type}")
-        
-        # Route to specific handler
+
+        logger.info(
+            f"🎯 [SMART_ROUTER] Target: {target}, Type: {query_type}, "
+            f"tenant={entities.get('tenant_id','—')}, role={entities.get('role','—')}"
+        )
+
+        # Route to specific handler — pass context for role-aware filtering
         if target == "projects":
-            return await self._query_projects(entities, query_type)
+            return await self._query_projects(entities, query_type, context=context)
         elif target == "assets":
             return await self._query_assets(entities, query_type)
         elif target == "employees":
             return await self._query_employees(entities, query_type)
         elif target == "maintenance":
-            return await self._query_maintenance(entities, query_type)
+            return await self._query_maintenance(entities, query_type, context=context)
         else:
             # Phase 14D: LLM SQL generation is DISABLED — safe fallback only
             return await self._handle_generic_sql_query(question)
@@ -196,7 +285,7 @@ class SmartQueryRouter:
             # STATISTICS QUERIES
             # ═══════════════════════════════════════════════════
             elif target == "statistics":
-                return await self._query_statistics()
+                return await self._query_statistics(entities)
             
             else:
                 raise ValueError(f"Unknown target: {target}")
@@ -293,13 +382,50 @@ class SmartQueryRouter:
             logger.error(f"❌ [TOOL:get_active_projects] Error: {e}")
             return {"success": False, "error": str(e), "data": [], "count": 0}
     
-    async def get_all_employees(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
-        """HR Tool"""
+    async def get_all_employees(self, limit: int = 50, offset: int = 0, context: Dict = None) -> Dict[str, Any]:
+        """HR Tool — context-aware: hr_core / v_employee_directory / workspace"""
+        domain = self._resolve_employee_domain(context)
+
         try:
             async with self.db_pool.acquire() as conn:
-                rows = await conn.fetch("SELECT * FROM workspace.employees ORDER BY created_at DESC LIMIT $1 OFFSET $2", limit, offset)
-                total = await conn.fetchval("SELECT COUNT(*) FROM workspace.employees")
-                return {"success": True, "count": len(rows), "total": total, "data": [dict(r) for r in rows]}
+                if domain == self.EMPLOYEE_SOURCE_HR:
+                    sql = f"""
+                        SELECT *,
+                               COALESCE(first_name_ar || ' ' || last_name_ar,
+                                        first_name || ' ' || last_name) AS display_name,
+                               '{self.EMPLOYEE_SOURCE_HR}'::TEXT AS employee_domain
+                        FROM {self.HR_IDENTITY_REGISTRY_TABLE}
+                        ORDER BY created_at DESC LIMIT $1 OFFSET $2
+                    """
+                    total_sql = f"SELECT COUNT(*) FROM {self.HR_IDENTITY_REGISTRY_TABLE}"
+                elif domain == self.EMPLOYEE_SOURCE_UNIFIED:
+                    sql = f"""
+                        SELECT *,
+                               COALESCE(NULLIF(full_name_ar, ''), NULLIF(full_name, ''), employee_number, user_id, id::text) AS display_name,
+                               domain AS employee_domain
+                        FROM {self.EMPLOYEE_DIRECTORY_VIEW}
+                        ORDER BY id LIMIT $1 OFFSET $2
+                    """
+                    total_sql = f"SELECT COUNT(*) FROM {self.EMPLOYEE_DIRECTORY_VIEW}"
+                else:
+                    sql = f"""
+                        SELECT *,
+                               name AS display_name,
+                               '{self.EMPLOYEE_SOURCE_WORKSPACE}'::TEXT AS employee_domain
+                        FROM {self.WORKSPACE_ASSIGNMENT_REGISTRY_TABLE}
+                        ORDER BY created_at DESC LIMIT $1 OFFSET $2
+                    """
+                    total_sql = f"SELECT COUNT(*) FROM {self.WORKSPACE_ASSIGNMENT_REGISTRY_TABLE}"
+
+                rows = await conn.fetch(sql, limit, offset)
+                total = await conn.fetchval(total_sql)
+                return {
+                    "success": True,
+                    "count": len(rows),
+                    "total": total,
+                    "employee_domain": domain,
+                    "data": [dict(r) for r in rows]
+                }
         except Exception as e:
             return {"success": False, "error": str(e)}
     
@@ -313,12 +439,45 @@ class SmartQueryRouter:
         except Exception as e:
             return {"success": False, "error": str(e)}
     
-    async def query_employees(self, params: Dict) -> Dict[str, Any]:
-        """HR Tool"""
+    async def query_employees(self, params: Dict, context: Dict = None) -> Dict[str, Any]:
+        """HR Tool — context-aware: hr_core / v_employee_directory / workspace"""
+        domain = self._resolve_employee_domain(context)
+
         try:
             async with self.db_pool.acquire() as conn:
-                rows = await conn.fetch("SELECT * FROM workspace.employees LIMIT 20")
-                return {"success": True, "count": len(rows), "data": [dict(r) for r in rows]}
+                if domain == self.EMPLOYEE_SOURCE_HR:
+                    sql = f"""
+                        SELECT *,
+                               COALESCE(first_name_ar || ' ' || last_name_ar,
+                                        first_name || ' ' || last_name) AS display_name,
+                               '{self.EMPLOYEE_SOURCE_HR}'::TEXT AS employee_domain
+                        FROM {self.HR_IDENTITY_REGISTRY_TABLE}
+                        LIMIT 20
+                    """
+                elif domain == self.EMPLOYEE_SOURCE_UNIFIED:
+                    sql = f"""
+                        SELECT *,
+                               COALESCE(NULLIF(full_name_ar, ''), NULLIF(full_name, ''), employee_number, user_id, id::text) AS display_name,
+                               domain AS employee_domain
+                        FROM {self.EMPLOYEE_DIRECTORY_VIEW}
+                        LIMIT 20
+                    """
+                else:
+                    sql = f"""
+                        SELECT *,
+                               name AS display_name,
+                               '{self.EMPLOYEE_SOURCE_WORKSPACE}'::TEXT AS employee_domain
+                        FROM {self.WORKSPACE_ASSIGNMENT_REGISTRY_TABLE}
+                        LIMIT 20
+                    """
+
+                rows = await conn.fetch(sql)
+                return {
+                    "success": True,
+                    "count": len(rows),
+                    "employee_domain": domain,
+                    "data": [dict(r) for r in rows]
+                }
         except Exception as e:
             return {"success": False, "error": str(e)}
     
@@ -326,9 +485,28 @@ class SmartQueryRouter:
     # PROJECTS QUERIES
     # ═══════════════════════════════════════════════════════════════
     
-    async def _query_projects(self, entities: Dict[str, Any], query_type: str
+    async def _query_projects(
+        self,
+        entities: Dict[str, Any],
+        query_type: str,
+        context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """استعلامات المشاريع"""
+        """استعلامات المشاريع
+
+        Sprint 1: يقبل context للتحقق من الدور.
+        الأعمدة المالية (budget) مخفية لغير المخوّلين.
+        """
+        # ── Sprint 1: resolve caller role for column-level access control ────
+        context = context or {}
+        role = (
+            entities.get("role")
+            or context.get("user_role")
+            or context.get("role")
+            or "unknown"
+        )
+        show_budget = self._role_can_see_budget(role)
+        # Select columns: budget only for authorized roles
+        _budget_col = ", budget" if show_budget else ""
         tenant_id = self._require_tenant_id(entities)
         if not tenant_id:
             return {
@@ -399,18 +577,21 @@ class SmartQueryRouter:
         # LIST queries
         elif query_type == "list":
             if status:
-                sql = """
-                    SELECT id, name, status, budget, start_date, end_date
+                # Sprint 1: budget column only for authorized roles
+                sql = f"""
+                    SELECT id, name, status{_budget_col}, start_date, end_date
                     FROM workspace.projects
                     WHERE status = $1 AND tenant_id = $2
                     ORDER BY start_date DESC
                     LIMIT 10
                 """
-                logger.info(f"🔍 [SQL] Listing projects with status={status} (tenant={tenant_id})")
+                logger.info(
+                    f"🔍 [SQL] Listing projects status={status} (tenant={tenant_id}, budget_visible={show_budget})"
+                )
                 async with self.db_pool.acquire() as conn:
                     rows = await conn.fetch(sql, status, tenant_id)
                     projects = [dict(r) for r in rows]
-                    
+
                     return {
                         "success": True,
                         "grounded": True,
@@ -419,24 +600,27 @@ class SmartQueryRouter:
                         "data": {
                             "projects": projects,
                             "count": len(projects),
-                            "status": status
+                            "status": status,
                         },
                         "sql_executed": sql,
-                        "method": "direct_sql"
+                        "method": "direct_sql",
                     }
             else:
-                sql = """
-                    SELECT id, name, status, budget, start_date, end_date
+                # Sprint 1: budget column only for authorized roles
+                sql = f"""
+                    SELECT id, name, status{_budget_col}, start_date, end_date
                     FROM workspace.projects
                     WHERE tenant_id = $1
                     ORDER BY start_date DESC
                     LIMIT 10
                 """
-                logger.info(f"🔍 [SQL] Listing all projects (tenant={tenant_id})")
+                logger.info(
+                    f"🔍 [SQL] Listing all projects (tenant={tenant_id}, budget_visible={show_budget})"
+                )
                 async with self.db_pool.acquire() as conn:
                     rows = await conn.fetch(sql, tenant_id)
                     projects = [dict(r) for r in rows]
-                    
+
                     return {
                         "success": True,
                         "grounded": True,
@@ -444,10 +628,10 @@ class SmartQueryRouter:
                         "rows_count": len(projects),
                         "data": {
                             "projects": projects,
-                            "count": len(projects)
+                            "count": len(projects),
                         },
                         "sql_executed": sql,
-                        "method": "direct_sql"
+                        "method": "direct_sql",
                     }
     
     # ═══════════════════════════════════════════════════════════════
@@ -1249,70 +1433,180 @@ class SmartQueryRouter:
     # ═══════════════════════════════════════════════════════════════
     
     async def _query_maintenance(
-        self, 
-        entities: Dict[str, Any], 
-        query_type: str
+        self,
+        entities: Dict[str, Any],
+        query_type: str,
+        context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """استعلامات الصيانة"""
-        
-        sql = "SELECT COUNT(*) as count FROM workspace.maintenance_records"
-        logger.info(f"🔍 [SQL] Counting maintenance records")
-        
-        async with self.db_pool.acquire() as conn:
-            row = await conn.fetchrow(sql)
-            count = row['count']
-            
+        """استعلامات الصيانة
+
+        Sprint 1: يشترط tenant_id في كل استعلام.
+        يدعم: count | list | detail
+        """
+        context = context or {}
+        tenant_id = (
+            self._require_tenant_id(entities)
+            or str(context.get("tenant_id") or "").strip() or None
+        )
+        if not tenant_id:
+            logger.warning("🔒 [MAINTENANCE] TENANT_ID_REQUIRED — query blocked")
+            return {
+                "success": False,
+                "grounded": False,
+                "source": "db",
+                "rows_count": 0,
+                "data": {"message": "TENANT_ID_REQUIRED: لا يمكن تنفيذ استعلام الصيانة بدون tenant_id"},
+                "errors": ["TENANT_ID_REQUIRED"],
+                "method": "direct_sql",
+            }
+
+        # ── COUNT ─────────────────────────────────────────────────────────────
+        if not query_type or query_type == "count":
+            sql = "SELECT COUNT(*) as count FROM workspace.maintenance_records WHERE tenant_id = $1"
+            logger.info(f"🔍 [SQL] Counting maintenance records (tenant={tenant_id})")
+            async with self.db_pool.acquire() as conn:
+                row = await conn.fetchrow(sql, tenant_id)
+                count = int(row["count"])
+                return {
+                    "success": True,
+                    "grounded": True,
+                    "source": "db",
+                    "rows_count": count,
+                    "data": {
+                        "count": count,
+                        "message": f"يوجد {count} سجل صيانة",
+                    },
+                    "sql_executed": sql,
+                    "method": "direct_sql",
+                }
+
+        # ── LIST ──────────────────────────────────────────────────────────────
+        elif query_type in ("list", "detail", "info"):
+            status_filter = entities.get("status")
+            if status_filter:
+                sql = """
+                    SELECT id, title, description, status, priority,
+                           asset_id, assigned_to, scheduled_date, completed_date,
+                           created_at
+                    FROM workspace.maintenance_records
+                    WHERE tenant_id = $1 AND status = $2
+                    ORDER BY created_at DESC LIMIT 20
+                """
+                logger.info(f"🔍 [SQL] Listing maintenance status={status_filter} (tenant={tenant_id})")
+                async with self.db_pool.acquire() as conn:
+                    rows = await conn.fetch(sql, tenant_id, status_filter)
+            else:
+                sql = """
+                    SELECT id, title, description, status, priority,
+                           asset_id, assigned_to, scheduled_date, completed_date,
+                           created_at
+                    FROM workspace.maintenance_records
+                    WHERE tenant_id = $1
+                    ORDER BY created_at DESC LIMIT 20
+                """
+                logger.info(f"🔍 [SQL] Listing all maintenance (tenant={tenant_id})")
+                async with self.db_pool.acquire() as conn:
+                    rows = await conn.fetch(sql, tenant_id)
+
+            records = [dict(r) for r in rows]
             return {
                 "success": True,
+                "grounded": True,
+                "source": "db",
+                "rows_count": len(records),
                 "data": {
-                    "count": count,
-                    "message": f"يوجد {count} سجل صيانة"
+                    "records": records,
+                    "count": len(records),
+                    "message": f"تم العثور على {len(records)} سجل صيانة",
                 },
+                "evidence": records,
                 "sql_executed": sql,
-                "method": "direct_sql"
+                "method": "direct_sql",
             }
+
+        # ── fallback → COUNT ──────────────────────────────────────────────────
+        else:
+            sql = "SELECT COUNT(*) as count FROM workspace.maintenance_records WHERE tenant_id = $1"
+            async with self.db_pool.acquire() as conn:
+                row = await conn.fetchrow(sql, tenant_id)
+                count = int(row["count"])
+                return {
+                    "success": True,
+                    "grounded": True,
+                    "source": "db",
+                    "rows_count": count,
+                    "data": {
+                        "count": count,
+                        "message": f"يوجد {count} سجل صيانة",
+                    },
+                    "sql_executed": sql,
+                    "method": "direct_sql",
+                }
     
     # ═══════════════════════════════════════════════════════════════
     # STATISTICS QUERIES
     # ═══════════════════════════════════════════════════════════════
     
-    async def _query_statistics(self) -> Dict[str, Any]:
-        """إحصائيات النظام الشاملة"""
-        
-        sql = """
-            SELECT 
-                (SELECT COUNT(*) FROM workspace.projects) as total_projects,
-                (SELECT COUNT(*) FROM workspace.projects WHERE status='active') as active_projects,
-                (SELECT COUNT(*) FROM workspace.assets) as total_assets,
-                (SELECT COUNT(*) FROM workspace.assets WHERE condition='critical') as critical_assets,
-                (SELECT COUNT(*) FROM workspace.employees) as total_employees,
-                (SELECT COUNT(*) FROM workspace.maintenance_records) as maintenance_records,
-                (SELECT COUNT(*) FROM workspace.risk_alerts) as risk_alerts
+    async def _query_statistics(self, entities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """إحصائيات النظام الشاملة
+
+        Sprint 1: كل استعلام يُقيَّد بـ tenant_id — لا إحصائيات مشتركة بين المؤجرين.
         """
-        
-        logger.info(f"🔍 [SQL] Getting system statistics")
-        
-        async with self.db_pool.acquire() as conn:
-            row = await conn.fetchrow(sql)
-            
-            stats = {
-                "total_projects": row['total_projects'],
-                "active_projects": row['active_projects'],
-                "total_assets": row['total_assets'],
-                "critical_assets": row['critical_assets'],
-                "total_employees": row['total_employees'],
-                "maintenance_records": row['maintenance_records'],
-                "risk_alerts": row['risk_alerts']
+        entities = entities or {}
+        tenant_id = self._require_tenant_id(entities)
+        if not tenant_id:
+            logger.warning("🔒 [STATISTICS] TENANT_ID_REQUIRED — query blocked")
+            return {
+                "success": False,
+                "grounded": False,
+                "rows_count": 0,
+                "data": {"message": "TENANT_ID_REQUIRED: لا يمكن جلب الإحصائيات بدون tenant_id"},
+                "errors": ["TENANT_ID_REQUIRED"],
+                "method": "direct_sql",
             }
-            
+
+        sql = """
+            SELECT
+                (SELECT COUNT(*) FROM workspace.projects
+                  WHERE tenant_id = $1)                                        AS total_projects,
+                (SELECT COUNT(*) FROM workspace.projects
+                  WHERE status = 'active' AND tenant_id = $1)                  AS active_projects,
+                (SELECT COUNT(*) FROM workspace.assets
+                  WHERE tenant_id = $1)                                        AS total_assets,
+                (SELECT COUNT(*) FROM workspace.assets
+                  WHERE condition = 'critical' AND tenant_id = $1)             AS critical_assets,
+                (SELECT COUNT(*) FROM workspace.maintenance_records
+                  WHERE tenant_id = $1)                                        AS maintenance_records
+        """
+
+        logger.info(f"🔍 [SQL] Getting system statistics (tenant={tenant_id})")
+
+        async with self.db_pool.acquire() as conn:
+            row = await conn.fetchrow(sql, tenant_id)
+
+            stats = {
+                "total_projects":      row["total_projects"],
+                "active_projects":     row["active_projects"],
+                "total_assets":        row["total_assets"],
+                "critical_assets":     row["critical_assets"],
+                "maintenance_records": row["maintenance_records"],
+            }
+
             return {
                 "success": True,
+                "grounded": True,
+                "source": "db",
+                "rows_count": 1,
                 "data": {
                     "statistics": stats,
-                    "message": f"إحصائيات النظام: {stats['total_projects']} مشروع، {stats['total_assets']} أصل، {stats['total_employees']} موظف"
+                    "message": (
+                        f"إحصائيات النظام: {stats['total_projects']} مشروع، "
+                        f"{stats['total_assets']} أصل، "
+                        f"{stats['maintenance_records']} سجل صيانة"
+                    ),
                 },
                 "sql_executed": sql,
-                "method": "direct_sql"
+                "method": "direct_sql",
             }
 
 

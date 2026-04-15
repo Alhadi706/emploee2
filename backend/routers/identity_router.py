@@ -115,7 +115,7 @@ class UserResponse(BaseModel):
 # --- Role Models ---
 
 class CreateRoleRequest(BaseModel):
-    role_name: str = Field(..., regex=r'^[a-z][a-z0-9_]*$')
+    role_name: str = Field(..., pattern=r'^[a-z][a-z0-9_]*$')
     display_name: str
     description: str
     parent_role_id: Optional[str] = None

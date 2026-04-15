@@ -38,6 +38,17 @@ from fastapi import APIRouter, Body, Header, HTTPException, Path, Query, Request
 
 log = logging.getLogger(__name__)
 
+# ── SIC-S13: Multi-source satellite enrichment ─────────────────────────────
+try:
+    from gis_satellite.multi_source import MultiSourceEngine
+    from gis_satellite.multi_source.broker_adapters import build_broker_payload
+    _multi_engine = MultiSourceEngine()
+    _MULTI_SOURCE_ENABLED = True
+except Exception as _ms_err:  # pragma: no cover
+    _MULTI_SOURCE_ENABLED = False
+    _multi_engine = None
+    log.warning("Multi-source engine not loaded: %s", _ms_err)
+
 router = APIRouter(prefix="/api/v1/context-broker", tags=["Context Broker S9"])
 
 # ─── DB helper ────────────────────────────────────────────────────────────────
@@ -674,6 +685,29 @@ async def context_request(
         # ── Brain-ready assembly ──────────────────────────────────────────
         brain = _assemble_brain_ready(req_id, req_type, geom_summary, temporal_context, ctx_groups, needs, recs, conf)
 
+        # ── SIC-S13: Multi-source satellite enrichment ────────────────────
+        multi_source_context: Optional[Dict[str, Any]] = None
+        if _MULTI_SOURCE_ENABLED and coords:
+            try:
+                bbox = list(_bbox(coords))
+                year_from = date_from.year if date_from else None
+                year_to   = date_to.year   if date_to   else None
+                use_case  = "corridor" if req_type == "get_corridor_context" else "area"
+                ms_result = await _multi_engine.retrieve(
+                    bbox=bbox,
+                    year_from=year_from,
+                    year_to=year_to,
+                    use_case=use_case,
+                )
+                ms_dict = ms_result.to_dict()
+                multi_source_context = build_broker_payload(
+                    ms_dict,
+                    tenant_id=x_tenant_id or "default",
+                    department_target=req_type,
+                )
+            except Exception as _ms_exc:
+                log.warning("Multi-source enrichment failed (non-fatal): %s", _ms_exc)
+
         return {
             "request_id":               req_id,
             "status":                   "ok",
@@ -686,6 +720,7 @@ async def context_request(
             "recommendations":          recs,
             "confidence_and_limitations": conf,
             "brain_ready":              brain,
+            "multi_source_context":     multi_source_context,
         }
 
 

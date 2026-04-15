@@ -131,6 +131,15 @@ class IntentEngine:
         "list_names", "list_with_salary", "list_with_locations",
     }
 
+    # Domain hints used to produce explicit "domain not mapped" responses
+    DOMAIN_KEYWORDS: Dict[str, List[str]] = {
+        "work_orders": ["أوامر صيانة", "امر صيانة", "work order", "work orders", "maintenance order"],
+        "finance": ["ميزانية", "الميزانية", "budget", "مالية", "المصروفات", "expenses"],
+        "correspondence": ["مراسلات", "مراسلة", "وارد", "صادر", "correspondence", "letters", "memo"],
+        "operations": ["تشغيل", "العمليات", "operations", "kpi", "مؤشرات"],
+        "procurement": ["مشتريات", "توريد", "مناقصات", "procurement", "tenders", "purchase orders"],
+    }
+
     def __init__(self):
         self.patterns = self._initialize_patterns()
         logger.info("🎯 Intent Engine initialized (Phase 3 — context-aware)")
@@ -172,6 +181,13 @@ class IntentEngine:
         """
         q = question.lower()
         return any(kw.lower() in q for kw in self.SPECIFIC_ASSET_KEYWORDS)
+
+    def _detect_unmapped_domain(self, question_lower: str) -> Optional[str]:
+        """Detect a recognizable domain keyword when no intent/tool mapping matched."""
+        for domain, kws in self.DOMAIN_KEYWORDS.items():
+            if any(kw.lower() in question_lower for kw in kws):
+                return domain
+        return None
 
     def _apply_context_hint(self, intent: Intent, context_hint: Dict[str, Any]) -> Intent:
         """
@@ -289,6 +305,18 @@ class IntentEngine:
                     "tools": ["get_all_projects", "get_all_employees"],
                     "entities": {"target": "multi:projects+employees"}
                 },
+                {
+                    "pattern": r"(مشروع|المشروع|projects?).*(صيانة|أوامر صيانة|maintenance).*(ميزانية|budget|مالية)",
+                    "confidence": 0.98,
+                    "tools": ["query_projects", "query_maintenance", "query_finance"],
+                    "entities": {"target": "multi:projects+work_orders+finance"}
+                },
+                {
+                    "pattern": r"(ميزانية|budget|مالية).*(صيانة|أوامر صيانة|maintenance).*(مشروع|projects?)",
+                    "confidence": 0.98,
+                    "tools": ["query_projects", "query_maintenance", "query_finance"],
+                    "entities": {"target": "multi:projects+work_orders+finance"}
+                },
                 # ─────────────────────────────────────────────────────────────────
 
                 # المشاريع (Projects)
@@ -333,6 +361,12 @@ class IntentEngine:
                     "confidence": 0.96,
                     "tools": ["get_all_projects"],
                     "entities": {"target": "projects", "query_type": "list_with_locations"}
+                },
+                {
+                    "pattern": r"(مشاريع|projects?).*(في|داخل).*(طرابلس|tripoli)",
+                    "confidence": 0.995,
+                    "tools": ["gis_analysis", "query_projects"],
+                    "entities": {"target": "multi:projects+gis", "query_type": "location"}
                 },
                 {
                     "pattern": r"(المشاريع).*(النشطة|الفعالة|الجارية|active)",
@@ -429,6 +463,12 @@ class IntentEngine:
                     "tools": ["query_assets"],
                     "entities": {"target": "assets", "query_type": "hospital_list"}
                 },
+                {
+                    "pattern": r"(وين|أين|where).*(مضخة|pump|محطة\s*ضخ)",
+                    "confidence": 0.98,
+                    "tools": ["gis_analysis", "query_assets"],
+                    "entities": {"target": "assets", "query_type": "location", "asset_type": "pump"}
+                },
                 
                 # الموظفون (Employees)
                 {
@@ -510,6 +550,42 @@ class IntentEngine:
                     "confidence": 0.94,
                     "tools": ["query_maintenance"],
                     "entities": {"target": "maintenance", "query_type": "count"}
+                },
+                {
+                    "pattern": r"(هل\s+هناك|يوجد|فيه|شن).*(أوامر\s*صيانة|امر\s*صيانة|work\s*orders?)",
+                    "confidence": 0.96,
+                    "tools": ["query_maintenance"],
+                    "entities": {"target": "work_orders", "query_type": "count"}
+                },
+
+                # المالية (Finance)
+                {
+                    "pattern": r"(كم|عدد|شن|ما).*(الميزانية|ميزانية|budget|المصروفات|expenses)",
+                    "confidence": 0.96,
+                    "tools": ["query_finance"],
+                    "entities": {"target": "finance", "query_type": "budget_summary"}
+                },
+                {
+                    "pattern": r"(ميزانية|budget|مالية).*(المشروع|projects?|project)",
+                    "confidence": 0.95,
+                    "tools": ["query_finance"],
+                    "entities": {"target": "finance", "query_type": "project_budget"}
+                },
+
+                # المراسلات (Correspondence)
+                {
+                    "pattern": r"(وارد|صادر|مراسلات|correspondence|letters?|memo)",
+                    "confidence": 0.93,
+                    "tools": ["query_correspondence"],
+                    "entities": {"target": "correspondence", "query_type": "count"}
+                },
+
+                # العمليات (Operations)
+                {
+                    "pattern": r"(تشغيل|العمليات|operations|kpi|مؤشرات)",
+                    "confidence": 0.92,
+                    "tools": ["query_operations"],
+                    "entities": {"target": "operations", "query_type": "summary"}
                 },
                 
                 # صحة النظام (System Health)
@@ -1039,6 +1115,20 @@ class IntentEngine:
                     },
                 )
         # ─────────────────────────────────────────────────────────────
+        _unmapped_domain = self._detect_unmapped_domain(question_lower)
+        if _unmapped_domain:
+            return Intent(
+                intent_type=IntentType.UNKNOWN,
+                confidence=0.75,
+                entities={"question": question},
+                suggested_tools=[],
+                metadata={
+                    "method": "domain_unmapped",
+                    "unmapped_domain": _unmapped_domain,
+                    "matched_keywords": [_unmapped_domain],
+                },
+            )
+
         intent = Intent(
             intent_type=IntentType.UNKNOWN,
             confidence=0.3,
@@ -1086,8 +1176,8 @@ class IntentEngine:
                     "projects":    "get_all_projects",
                     "employees":   "get_all_employees",
                     "assets":      "query_assets",
-                    "work_orders": "system_stats",    # fallback: no dedicated WO list tool yet
-                    "budget":      "system_stats",
+                    "work_orders": "query_maintenance",
+                    "budget":      "query_finance",
                 }
                 tools = list(dict.fromkeys(
                     _entity_tool_map[e] for e in _active_entities
@@ -1139,6 +1229,16 @@ class IntentEngine:
                     entities["query_type"] = "hospital_staff"
                 else:
                     entities["query_type"] = "hospital_list"
+
+            # موقع المضخة / assets location
+            elif any(word in question for word in ["مضخة", "pump", "محطة ضخ"]) and any(
+                word in question for word in ["وين", "أين", "where", "موقع", "location"]
+            ):
+                tools = ["gis_analysis", "query_assets"]
+                entities["target"] = "assets"
+                entities["query_type"] = "location"
+                entities["asset_type"] = "pump"
+                confidence = 0.95
             
             # الأصول (Assets)
             elif any(word in question for word in ["أصول", "أصل", "asset", "معدات", "equipment"]):
@@ -1166,10 +1266,29 @@ class IntentEngine:
                         confidence = 0.93
             
             # الصيانة (Maintenance)
-            elif any(word in question for word in ["صيانة", "maintenance"]):
+            elif any(word in question for word in ["صيانة", "maintenance", "أوامر صيانة", "work order"]):
                 tools.append("query_maintenance")
                 entities["target"] = "maintenance"
                 confidence = 0.88
+
+            # المالية (Finance)
+            elif any(word in question for word in ["ميزانية", "budget", "مالية", "مصروفات", "expenses"]):
+                tools.append("query_finance")
+                entities["target"] = "finance"
+                entities["query_type"] = "budget_summary"
+                confidence = 0.89
+
+            # المراسلات (Correspondence)
+            elif any(word in question for word in ["مراسلات", "وارد", "صادر", "correspondence", "letters"]):
+                tools.append("query_correspondence")
+                entities["target"] = "correspondence"
+                confidence = 0.86
+
+            # العمليات (Operations)
+            elif any(word in question for word in ["العمليات", "تشغيل", "operations", "kpi", "مؤشرات"]):
+                tools.append("query_operations")
+                entities["target"] = "operations"
+                confidence = 0.85
             
             # إحصائيات (Statistics)
             elif any(word in question for word in ["إحصائيات", "احصائيات", "stats", "statistics"]):
