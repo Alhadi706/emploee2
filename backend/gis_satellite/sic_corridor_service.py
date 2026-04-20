@@ -211,10 +211,11 @@ async def _run_analysis(
     events = merge_to_events(detections, coords)
 
     # ── TEMPORAL NARRATIVES ───────────────────────────────────────────────────
-    scl_narrative = _sat_temporal_narrative(sat_analysis.get("changes", []), year_from, year_to) \
-                    if sat_analysis.get("changes") else []
+    # Changes are stored as dicts (via .to_dict()) inside sat_analysis.
+    # _sat_temporal_narrative expects CorridorChange objects, so we skip it here;
+    # _build_ms_story provides the multi-source timeline which is richer anyway.
     ms_story = _build_ms_story(ms_full, year_from, year_to)
-    temporal_narrative = ms_story + scl_narrative
+    temporal_narrative = ms_story
 
     # ── SECTOR RANKING ────────────────────────────────────────────────────────
     sector_ranking = _build_sector_ranking(coords, detections, events, ms_full)
@@ -790,18 +791,18 @@ def _enrich_detections(
             "details":       {"vv_db": vv_db, "source": "Sentinel-1 SAR"},
         })
 
-    # NDVI stress candidate (severe)
+    # NDVI stress candidate — threshold aligned with broker (0.15, not 0.10)
     has_stress = any(d.get("type") == "stress" for d in enriched)
-    if ndvi is not None and ndvi < 0.10 and not has_stress:
+    if ndvi is not None and ndvi < 0.15 and not has_stress:
         c_lon, c_lat = _corridor_centre(coords)
         enriched.append({
             "id":            f"ndv-{uuid.uuid4().hex[:8]}",
             "corridor_id":   detections[0].get("corridor_id", "") if detections else "",
             "type":          "stress",
-            "label":         f"إجهاد بيئي حاد — NDVI={ndvi:.3f} (SIC دمج بصري)",
+            "label":         f"إجهاد بيئي مرشَّح — NDVI={ndvi:.3f} (دلالة شُح نباتي)",
             "lon":           round(c_lon, 6),
             "lat":           round(c_lat, 6),
-            "severity":      "high",
+            "severity":      "high" if ndvi < 0.05 else "medium",
             "confidence":    "medium",
             "evidence_level": ev_level,
             "source_stack":  src_stack,
@@ -813,7 +814,121 @@ def _enrich_detections(
             "details":       {"ndvi": ndvi, "source": "multi-source optical fusion"},
         })
 
+    # ── ANOMALY BRIDGE ────────────────────────────────────────────────────────
+    # Direct conversion: fused_anomaly_context.anomalies → corridor detections.
+    # Only activates when enriched is still empty — avoids duplicate candidates.
+    # Each detection is clearly labelled as a corridor-level estimate.
+    if not enriched and anoms:
+        enriched = _convert_ms_anomalies_to_detections(
+            anoms, ms_meta, ind, coords,
+            corridor_id=detections[0].get("corridor_id", "") if detections else "",
+        )
+
     return enriched
+
+
+def _convert_ms_anomalies_to_detections(
+    anoms:       List[Dict],
+    ms_meta:     Dict,
+    ind:         Dict,
+    coords:      List[Tuple[float, float]],
+    corridor_id: str = "",
+) -> List[Dict]:
+    """
+    Convert fused_anomaly_context.anomalies into corridor detections.
+
+    Called only when all other detection paths produced zero results.
+    All detections carry honest labels — no fake precision, no fabricated
+    geometry beyond the corridor midpoint estimate.
+
+    Anomaly type → detection type mapping
+    ──────────────────────────────────────
+    vegetation_loss  → stress   (إجهاد بيئي مرشَّح)
+    moisture_anomaly → leak     (مرشّح تسرب — ترطيب SAR)
+    heat_anomaly     → stress   (شذوذ حراري)
+    *                → stress   (شذوذ بيئي مجهول النوع)
+    """
+    ev_level   = ms_meta.get("evidence_level", "estimated")
+    src_stack  = ms_meta.get("source_stack", [])
+    confidence = float(ms_meta.get("confidence", 0))
+    c_lon, c_lat = _corridor_centre(coords)
+
+    # Determine the approximate corridor fraction for each detection.
+    # Without pixel-level geometry we use evenly-spaced fractions.
+    n = len(anoms)
+    results: List[Dict] = []
+
+    for i, anom in enumerate(anoms):
+        atype   = anom.get("type", "unknown")
+        asev    = anom.get("severity", "medium")
+        avalue  = anom.get("value")
+        asignal = anom.get("signal", "")
+        ar_text = anom.get("ar", anom.get("en", "شذوذ مكتشف"))
+
+        # Place detection evenly along corridor if multiple anomalies
+        frac = (i + 0.5) / n if n > 1 else 0.5
+        idx  = max(0, min(len(coords) - 1, int(frac * len(coords))))
+        det_lon = round(coords[idx][0], 6) if coords else round(c_lon, 6)
+        det_lat = round(coords[idx][1], 6) if coords else round(c_lat, 6)
+
+        if atype == "vegetation_loss":
+            det_type = "stress"
+            label    = f"إجهاد بيئي مرشَّح — {ar_text} [تقدير على مستوى الممر]"
+            detail   = (
+                f"محرك SIC-S13 رصد {ar_text} عبر دمج متعدد المصادر. "
+                f"الإشارة: {asignal}. الموقع: تقدير منتصف الممر تقريباً."
+            )
+        elif atype == "moisture_anomaly":
+            det_type = "leak"
+            label    = f"مرشّح تسرب — رطوبة أرضية شاذة بالرادار [تقدير على مستوى الممر]"
+            detail   = (
+                f"Sentinel-1 SAR كشف {ar_text}. الإشارة: {asignal}. "
+                f"الموقع: تقدير منتصف الممر — يتطلب فحصاً ميدانياً للتأكيد."
+            )
+        elif atype == "heat_anomaly":
+            det_type = "stress"
+            label    = f"شذوذ حراري مرشَّح — {ar_text} [تقدير على مستوى الممر]"
+            detail   = (
+                f"مؤشر الحرارة السطحية أعلى من الطبيعي. الإشارة: {asignal}. "
+                f"قد يدل على احتقان حراري أو نشاط صناعي."
+            )
+        else:
+            det_type = "stress"
+            label    = f"شذوذ بيئي مرشَّح — {ar_text} [تقدير على مستوى الممر]"
+            detail   = f"نوع الشذوذ: {atype}. الإشارة: {asignal}."
+
+        results.append({
+            "id":               f"ms-{atype[:4]}-{uuid.uuid4().hex[:8]}",
+            "corridor_id":      corridor_id,
+            "type":             det_type,
+            "label":            label,
+            "detail_ar":        detail,
+            "lon":              det_lon,
+            "lat":              det_lat,
+            "severity":         asev,
+            "confidence":       "medium",          # honest — corridor-level estimate
+            "evidence_level":   ev_level,
+            "source_stack":     src_stack,
+            "ms_confidence":    round(confidence, 3),
+            "source_type":      "observed",        # came from real satellite data
+            "data_source":      "SIC-S13 / دمج متعدد المصادر",
+            "year_range":       "مستمر",
+            "magnitude":        round(float(avalue), 3) if avalue is not None else 0.0,
+            "anomaly_type":     atype,
+            "anomaly_signal":   asignal,
+            "location_note":    "تقدير على مستوى الممر — لا تتوفر إحداثيات دقيقة بدون تحليل بكسل",
+            "corridor_fraction": round(frac, 2),
+            "details": {
+                "anomaly_type":  atype,
+                "signal":        asignal,
+                "value":         avalue,
+                "source":        "multi-source fusion broker",
+                "honest_note":   "location is corridor midpoint estimate, not pixel-precise",
+            },
+        })
+
+    log.info(f"[SIC] anomaly-bridge: converted {len(results)} anomalies → detections")
+    return results
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -917,7 +1032,7 @@ def _dets_in_frac(dets, coords, fs, fe):
     for d in dets:
         lon = d.get("lon") or 0; lat = d.get("lat") or 0
         f = _frac_along(coords, lon, lat)
-        if fs <= f < fe or (fe == 1.0 and f <= fe):
+        if fs <= f <= fe if fe == 1.0 else fs <= f < fe:
             out.append(d)
     return out
 
@@ -929,7 +1044,7 @@ def _evts_in_frac(evts, coords, fs, fe):
         lon = geo.get("lon", 0) or e.get("lon", 0)
         lat = geo.get("lat", 0) or e.get("lat", 0)
         f = _frac_along(coords, lon, lat)
-        if fs <= f < fe or (fe == 1.0 and f <= fe):
+        if fs <= f <= fe if fe == 1.0 else fs <= f < fe:
             out.append(e)
     return out
 

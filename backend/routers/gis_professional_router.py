@@ -6,7 +6,7 @@ Endpoints for Projects → Layers → Features hierarchy
 Supports professional GIS operations with proper data separation
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Header
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Optional
 from uuid import UUID
@@ -613,4 +613,311 @@ async def health_check():
         return {
             "status": "unhealthy",
             "error": str(e)
+        }
+
+
+# ============================================================================
+# UNIFIED GIS ENDPOINTS — ربط كل الإدارات بالخريطة
+# ============================================================================
+
+@router.get("/unified/sites")
+async def get_unified_sites(
+    project_ids: Optional[str] = Query(None, description="IDs مشاريع مفصولة بفاصلة"),
+    x_tenant_id: Optional[str] = Header(None),
+    x_user_role: Optional[str] = Header(None),
+):
+    """
+    جلب كل المواقع من جميع المشاريع مع إحصاء الكيانات لكل إدارة.
+    يُستخدم من الخريطة الموحدة لعرض الماركرات مع عداداتها.
+    """
+    pool = await get_db_pool()
+    tenant_id = x_tenant_id or 'aaaaaaaa-0000-4000-a000-000000000001'
+
+    async with pool.acquire() as conn:
+        # تحديد المشاريع المطلوبة
+        if project_ids:
+            pids = [int(p.strip()) for p in project_ids.split(',') if p.strip().isdigit()]
+        else:
+            rows = await conn.fetch(
+                "SELECT id FROM workspace.projects WHERE tenant_id=$1 AND deleted_at IS NULL",
+                tenant_id
+            )
+            pids = [r['id'] for r in rows]
+
+        if not pids:
+            return {"success": True, "sites": []}
+
+        # جلب المواقع مع أسماء مشاريعها
+        sites_rows = await conn.fetch("""
+            SELECT
+                ps.id AS site_id,
+                ps.name AS site_name,
+                ps.code AS site_code,
+                ps.site_type,
+                ps.latitude,
+                ps.longitude,
+                ps.status,
+                ps.project_id,
+                p.name AS project_name
+            FROM workspace.project_sites ps
+            JOIN workspace.projects p ON ps.project_id = p.id
+            WHERE ps.project_id = ANY($1) AND ps.deleted_at IS NULL
+              AND ps.latitude IS NOT NULL AND ps.longitude IS NOT NULL
+            ORDER BY ps.project_id, ps.id
+        """, pids)
+
+        # للكل موقع، نحسب الكيانات من كل إدارة
+        results = []
+        for s in sites_rows:
+            site_id = s['site_id']
+            project_id = s['project_id']
+
+            counts: Dict[str, int] = {}
+
+            # أصول
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM assets_core.assets WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['asset'] = int(cnt)
+            except Exception:
+                pass
+
+            # موظفون
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM hr_core.employees WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['employee'] = int(cnt)
+            except Exception:
+                pass
+
+            # أوامر عمل
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM maintenance_core.work_orders WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['work_order'] = int(cnt)
+            except Exception:
+                pass
+
+            # أوامر شراء
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM procurement_core.purchase_orders WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['purchase_order'] = int(cnt)
+            except Exception:
+                pass
+
+            # عقود
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM contracts_core.contracts WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['contract'] = int(cnt)
+            except Exception:
+                pass
+
+            # مخزون
+            try:
+                cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM inventory_core.inventory_items WHERE site_id=$1 AND deleted_at IS NULL",
+                    site_id
+                )
+                if cnt: counts['inventory_item'] = int(cnt)
+            except Exception:
+                pass
+
+            results.append({
+                "site_id": site_id,
+                "site_name": s['site_name'],
+                "site_code": s['site_code'],
+                "site_type": s['site_type'] or 'field',
+                "latitude": float(s['latitude']),
+                "longitude": float(s['longitude']),
+                "status": s['status'],
+                "project_id": project_id,
+                "project_name": s['project_name'] or f"مشروع #{project_id}",
+                "entities_count": sum(counts.values()),
+                "entities_by_category": counts,
+            })
+
+        return {"success": True, "sites": results}
+
+
+@router.get("/unified/site/{site_id}/entities")
+async def get_site_entities(
+    site_id: int,
+    categories: Optional[str] = Query(None, description="فئات مفصولة بفاصلة"),
+    x_tenant_id: Optional[str] = Header(None),
+):
+    """
+    جلب كل الكيانات لموقع معين من جميع الإدارات.
+    يُستخدم عند النقر على ماركر في الخريطة.
+    """
+    pool = await get_db_pool()
+    async with pool.acquire() as conn:
+        # جلب معلومات الموقع
+        site = await conn.fetchrow(
+            """SELECT ps.id, ps.name, ps.project_id, ps.latitude, ps.longitude,
+                      p.name AS project_name
+               FROM workspace.project_sites ps
+               JOIN workspace.projects p ON ps.project_id = p.id
+               WHERE ps.id=$1 AND ps.deleted_at IS NULL""",
+            site_id
+        )
+        if not site:
+            raise HTTPException(status_code=404, detail="الموقع غير موجود")
+
+        project_id = site['project_id']
+        cats = set(categories.split(',')) if categories else None
+
+        entities = []
+
+        # ── أصول ─────────────────────────────────────────────────────────────
+        if not cats or 'asset' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, asset_name, asset_type, status, health_score,
+                           acquisition_value, created_at
+                    FROM assets_core.assets
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 100
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "asset",
+                        "title": r['asset_name'] or f"أصل #{r['id']}",
+                        "subtitle": r['asset_type'],
+                        "status": r['status'],
+                        "value": f"صحة: {r['health_score']}%" if r['health_score'] else None,
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        # ── موظفون ────────────────────────────────────────────────────────────
+        if not cats or 'employee' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, full_name, job_title, status, created_at
+                    FROM hr_core.employees
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 100
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "employee",
+                        "title": r['full_name'] or f"موظف #{r['id']}",
+                        "subtitle": r['job_title'],
+                        "status": r['status'],
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        # ── أوامر عمل ─────────────────────────────────────────────────────────
+        if not cats or 'work_order' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, title, work_type, status, created_at
+                    FROM maintenance_core.work_orders
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 100
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "work_order",
+                        "title": r['title'] or f"أمر عمل #{r['id']}",
+                        "subtitle": r['work_type'],
+                        "status": r['status'],
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        # ── أوامر شراء ────────────────────────────────────────────────────────
+        if not cats or 'purchase_order' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, order_number, supplier_name, status, total_amount, created_at
+                    FROM procurement_core.purchase_orders
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 100
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "purchase_order",
+                        "title": r['order_number'] or f"أمر شراء #{r['id']}",
+                        "subtitle": r['supplier_name'],
+                        "status": r['status'],
+                        "value": f"{float(r['total_amount']):,.0f} د.ل" if r['total_amount'] else None,
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        # ── عقود ──────────────────────────────────────────────────────────────
+        if not cats or 'contract' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, contract_number, contractor_name, status, contract_value, created_at
+                    FROM contracts_core.contracts
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 50
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "contract",
+                        "title": r['contract_number'] or f"عقد #{r['id']}",
+                        "subtitle": r['contractor_name'],
+                        "status": r['status'],
+                        "value": f"{float(r['contract_value']):,.0f} د.ل" if r['contract_value'] else None,
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        # ── مخزون ─────────────────────────────────────────────────────────────
+        if not cats or 'inventory_item' in cats:
+            try:
+                rows = await conn.fetch("""
+                    SELECT id, item_name, item_type, status, quantity, created_at
+                    FROM inventory_core.inventory_items
+                    WHERE site_id=$1 AND deleted_at IS NULL
+                    ORDER BY created_at DESC LIMIT 100
+                """, site_id)
+                for r in rows:
+                    entities.append({
+                        "id": r['id'], "category": "inventory_item",
+                        "title": r['item_name'] or f"بند #{r['id']}",
+                        "subtitle": r['item_type'],
+                        "status": r['status'],
+                        "value": f"الكمية: {r['quantity']}" if r['quantity'] else None,
+                        "site_id": site_id, "project_id": project_id,
+                        "created_at": r['created_at'].isoformat() if r['created_at'] else None,
+                    })
+            except Exception:
+                pass
+
+        return {
+            "success": True,
+            "site_id": site_id,
+            "site_name": site['name'],
+            "project_name": site['project_name'],
+            "latitude": float(site['latitude']),
+            "longitude": float(site['longitude']),
+            "entities": entities,
+            "entities_count": len(entities),
         }

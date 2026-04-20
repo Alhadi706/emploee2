@@ -332,6 +332,7 @@ def _build_report_ar(
     sector_count: int = 1,
     sectors: Optional[List[Dict]] = None,
     events: Optional[List[Dict]] = None,
+    candidates: Optional[List[Dict]] = None,   # MNT-S13 refine candidates
 ) -> str:
     """Generate structured, event-centered Arabic report (S12.3)."""
     now      = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -430,8 +431,6 @@ def _build_report_ar(
         report += f"• {len(stress)} حدث إجهاد بيئي — متابعة وقائية.\n"
     if not evts:
         report += "• لا توصيات عاجلة. يُنصح بإعادة التحليل دورياً (كل 6 أشهر).\n"
-
-    if is_segmented and sectors:
         report += f"""
 6. التحليل المجزَّأ — {sector_count} قطاعات
 ═══════════════════════════════════════
@@ -443,6 +442,60 @@ def _build_report_ar(
                 f"  القطاع {s['sector_id']}: {s.get('sector_label','')} | "
                 f"المساحة {area_s} | {s.get('zone_count',0)} تغيير | {status}\n"
             )
+
+    # ── MNT-S13 refine candidates section ─────────────────────────────────────
+    cands = candidates or []
+    if cands:
+        # Sort by desert_anomaly_score + score, detect worsening trend
+        def _cand_priority(c: Dict) -> float:
+            chart = c.get("mndwi_growth_chart") or {}
+            vals = sorted(chart.values()) if chart else []
+            worsening_boost = 0.0
+            if len(vals) >= 2:
+                delta = vals[-1] - vals[0]  # negative = worsening (more negative MNDWI)
+                if delta < -0.03:
+                    worsening_boost = abs(delta) * 50
+            return (c.get("desert_anomaly_score", 0) * 40) + (c.get("score", 0) / 10) + worsening_boost
+
+        cands_sorted = sorted(cands, key=_cand_priority, reverse=True)
+        section_num = 7 if (is_segmented and sectors) else 6
+        report += f"\n{section_num}. نتائج التحليل الضوئي الدقيق (MNT-S13) — {len(cands)} منطقة مرشّحة\n"
+        report +=  "══════════════════════════════════════════════════════════════\n"
+        conf_ar = {"high": "عالية", "moderate": "متوسطة", "weak": "ضعيفة"}
+        subtype_ar = {
+            "pipe_body_leak":    "تسريب جسم الأنبوب",
+            "valve_chamber_leak":"تسريب غرفة صمام",
+            "chronic_wet_zone":  "منطقة رطبة مزمنة",
+            "seasonal_moisture": "رطوبة موسمية",
+        }
+        for i, c in enumerate(cands_sorted, 1):
+            chart = c.get("mndwi_growth_chart") or {}
+            vals_sorted_by_year = [v for _, v in sorted(chart.items())]
+            worsening_note = ""
+            if len(vals_sorted_by_year) >= 2:
+                delta = vals_sorted_by_year[-1] - vals_sorted_by_year[0]
+                if delta < -0.03:
+                    worsening_note = f" ⚠ اتجاه متفاقم (تراجع {abs(delta):.2f} وحدة)"
+            anom = int((c.get("desert_anomaly_score") or 0) * 100)
+            ep_list = c.get("emission_points") or []
+            ep0 = ep_list[0] if ep_list else {}
+            lat_str = f"{ep0.get('lat',0):.5f}°N" if ep0 else "—"
+            lon_str = f"{ep0.get('lon',0):.5f}°E" if ep0 else "—"
+            report += (
+                f"\n  [{i}] {c.get('label_ar','')} ({conf_ar.get(c.get('confidence','weak'),'?')} الثقة){worsening_note}\n"
+                f"      النوع الفرعي: {subtype_ar.get(c.get('leak_subtype',''),'غير محدد')}\n"
+                f"      الشذوذ الصحراوي: {anom}٪ | الدرجة: {c.get('score',0):.1f} | "
+                f"الموضع: {int((c.get('frac_along_corridor') or 0)*100)}٪ على الممر\n"
+                f"      الفترة: {c.get('first_seen','?')} — {c.get('last_seen','?')}\n"
+                f"      أقرب إحداثية ميدانية: {lat_str}، {lon_str} ({len(ep_list)} نقطة انبعاث)\n"
+                f"      التوصية: {c.get('recommended_action','مراقبة دورية')}\n"
+            )
+
+        report += f"\nأولوية الفحص الميداني: المنطقة 1 أولاً"
+        if any("⚠" in r for c in cands_sorted[:1]
+               for r in [""]):
+            pass
+        report += "\n"
 
     return report.strip()
 
@@ -925,11 +978,10 @@ async def _run_corridor_analysis_bg(
     year_to:        Optional[int],
 ) -> None:
     """
-    MNT-S13 — Thin orchestrator. ALL satellite logic delegated to SIC.
-    Maintenance has zero satellite imports. Calls run_sic_corridor_analysis().
+    S12.5 — Progressive background coroutine.
+    Writes progress + partial results to DB after EACH epoch so the
+    frontend can poll and display incremental events as they are found.
     """
-    from gis_satellite.sic_corridor_service import run_sic_corridor_analysis
-
     # ── DB helpers ────────────────────────────────────────────────────────────
 
     async def _set_prog(prog: dict, status: str = "running") -> None:
@@ -952,100 +1004,30 @@ async def _run_corridor_analysis_bg(
             )
 
     try:
+        from ai_orchestrator.satellite_corridor_engine import (
+            SatelliteCorridorEngine,
+            generate_epoch_windows, extract_corridor_bbox,
+            bbox_area_km2, bbox_centre,
+            _stac_search, _parse_stac_item,
+            detect_change_between_epochs,
+            build_map_actions,
+        )
+        from ai_orchestrator.satellite_corridor_engine import (
+            _build_temporal_narrative as _sat_temporal_narrative,
+        )
+        from ai_orchestrator.adaptive_corridor_engine import plan_analysis
+        from ai_orchestrator.inferential_engine import apply_inference
+
         yf = year_from or 2015
         yt = year_to   or 2024
 
-        async def _progress(phase: dict, dets: list = (), evts: list = ()) -> None:
-            await _set_prog(phase)
-            if dets or evts:
-                await _set_partial(list(dets), list(evts))
+        # Phase: initialising ─────────────────────────────────────────────────
+        await _set_prog({
+            "phase":      "initializing",
+            "message_ar": "تهيئة محرك التحليل التكيّفي…",
+            "strategy":   None,
+        })
 
-        await _set_prog({"phase": "initializing", "message_ar": "SIC يُعد التحليل…"})
-
-        sic = await run_sic_corridor_analysis(
-            coords=coords,
-            buffer_m=buffer_m_used,
-            year_from=yf,
-            year_to=yt,
-            corridor_id=corridor_id,
-            progress_cb=_progress,
-        )
-
-        if sic.error:
-            raise RuntimeError(sic.error)
-
-        brain_ctx = _build_brain_context(
-            corridor_dict, sic.satellite_analysis or None,
-            sic.detections, sic.temporal_data,
-            year_from=yf, year_to=yt,
-            buffer_m_used=buffer_m_used,
-            temporal_narrative=sic.temporal_narrative,
-            ms_broker=sic.ms_broker,
-            sector_ranking=sic.sector_ranking,
-        )
-        brain_ctx["inferences"] = sic.inferences
-
-        report_ar = _build_report_ar(
-            corridor_name, sic.satellite_analysis, sic.detections, sic.temporal_data,
-            year_from=yf, year_to=yt, buffer_m_used=buffer_m_used,
-            temporal_narrative=sic.temporal_narrative,
-            is_segmented=sic.is_segmented, sector_count=sic.sector_count,
-            sectors=sic.sectors, events=sic.events,
-        )
-
-        final_prog = {
-            "phase":            "completed",
-            "strategy":         "sic_s13",
-            "total_events":     len(sic.events),
-            "detections_found": len(sic.detections),
-            "message_ar":       "اكتمل التحليل عبر مركز SIC-S13",
-        }
-
-        async with pool.acquire() as conn:
-            await conn.execute(
-                """
-                UPDATE workspace.corridor_analyses
-                SET status=$2, raw_result=$3::jsonb, detections=$4::jsonb,
-                    temporal_data=$5::jsonb, brain_context=$6::jsonb, report_ar=$7,
-                    error=$8, progress=$9::jsonb,
-                    partial_detections=$4::jsonb, partial_events=$10::jsonb,
-                    sector_ranking=$11::jsonb, multi_source_context=$12::jsonb
-                WHERE analysis_id=$1::uuid
-                """,
-                analysis_id, "completed",
-                json.dumps({"success": True, "source": "SIC-S13"}),
-                json.dumps(sic.detections),
-                json.dumps(sic.temporal_data),
-                json.dumps(brain_ctx),
-                report_ar,
-                None,
-                json.dumps(final_prog),
-                json.dumps(sic.events),
-                json.dumps(sic.sector_ranking),
-                json.dumps(sic.ms_broker),
-            )
-        log.info(
-            f"[Corridors][SIC] {analysis_id} completed: "
-            f"{len(sic.detections)} dets, {len(sic.events)} events"
-        )
-
-    except Exception as e:
-        log.error(f"[Corridors][SIC] BG error {analysis_id}: {e}")
-        try:
-            async with pool.acquire() as conn:
-                await conn.execute(
-                    """UPDATE workspace.corridor_analyses
-                       SET status='failed', error=$2,
-                           progress=$3::jsonb
-                       WHERE analysis_id=$1::uuid""",
-                    analysis_id, str(e),
-                    json.dumps({"phase": "failed", "message_ar": f"SIC خطأ: {str(e)[:120]}"}),
-                )
-        except Exception:
-            pass
-
-
-        # --- old code below is now unreachable (replaced by SIC) ---
         plan = plan_analysis(coords, buffer_m_used, yf, yt)
         loop = asyncio.get_event_loop()
 
