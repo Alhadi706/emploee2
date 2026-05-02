@@ -84,6 +84,11 @@ MONITORING_AVAILABLE = engine_flags.get('MONITORING_AVAILABLE', False)
 CHANNELS_GATEWAY_AVAILABLE = engine_flags.get('CHANNELS_GATEWAY_AVAILABLE', False)
 IDENTITY_ENGINE_AVAILABLE = engine_flags.get('IDENTITY_ENGINE_AVAILABLE', False)
 
+try:
+    from identity_engine import initialize_identity_engine
+except Exception:
+    initialize_identity_engine = None
+
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # APP INITIALIZATION (Factory Pattern)
@@ -106,27 +111,42 @@ app = create_app(
 
 # Load and mount all routers automatically (68 routers)
 router_stats = load_routers(app)
-from routers.engineering_workspace_router import router as workspace_router
-app.include_router(workspace_router)
+try:
+    from routers.engineering_workspace_router import router as workspace_router
+    app.include_router(workspace_router)
+except Exception as _e:
+    print(f"  ⚠️ Engineering Workspace Router skipped: {_e}")
 
 # Mount Intelligence Router (Intelligence Orchestration Layer)
-from routers.intelligence_router import router as intelligence_router
-app.include_router(intelligence_router)
+try:
+    from routers.intelligence_router import router as intelligence_router
+    app.include_router(intelligence_router)
+except Exception as _e:
+    print(f"  ⚠️ Intelligence Router skipped: {_e}")
 
 # Mount Corrosion Management Router (إدارة التآكل)
-from routers.corrosion_router import router as corrosion_router
-app.include_router(corrosion_router)
-print("✅ Corrosion Management router loaded (إدارة التآكل — upload + predict + learning)")
+try:
+    from routers.corrosion_router import router as corrosion_router
+    app.include_router(corrosion_router)
+    print("✅ Corrosion Management router loaded (إدارة التآكل — upload + predict + learning)")
+except Exception as _e:
+    print(f"  ⚠️ Corrosion Router skipped: {_e}")
 
 # Mount AI Assistant API (Unified AI interface with Groq/DeepSeek)
-from routers.ai_assistant_api import router as ai_assistant_router
-app.include_router(ai_assistant_router)
-print("✅ AI Assistant API router loaded (Groq + DeepSeek + Spatial Reasoning)")
+try:
+    from routers.ai_assistant_api import router as ai_assistant_router
+    app.include_router(ai_assistant_router)
+    print("✅ AI Assistant API router loaded (Groq + DeepSeek + Spatial Reasoning)")
+except Exception as _e:
+    print(f"  ⚠️ AI Assistant API skipped: {_e}")
 
 # Mount Hybrid AI Router (SQL + Groq + DeepSeek Integration)
-from routers.hybrid_ai_router import router as hybrid_ai_router, initialize_hybrid_ai
-app.include_router(hybrid_ai_router)
-print("✅ Hybrid AI Router loaded (SQL Engine + LLM Manager + Report Generator)")
+try:
+    from routers.hybrid_ai_router import router as hybrid_ai_router, initialize_hybrid_ai
+    app.include_router(hybrid_ai_router)
+    print("✅ Hybrid AI Router loaded (SQL Engine + LLM Manager + Report Generator)")
+except Exception as _e:
+    print(f"  ⚠️ Hybrid AI Router skipped: {_e}")
 
 # ─── LEGACY BRAIN GUARD ──────────────────────────────────────────────────────
 # DEPRECATED: brain_direct.py يستخدم كلمات مفتاحية ثابتة للرد على الأسئلة.
@@ -154,50 +174,103 @@ except Exception as _bv2_err:
     print(f"⚠️  Brain V2 router failed to load: {_bv2_err}")
 
 # Mount AI-Map Communication (Real-time AI ↔ Map)
-from ai_map_communication import router as map_comm_router
-app.include_router(map_comm_router)
-print("✅ AI-Map Communication layer loaded")
+try:
+    from ai_map_communication import router as map_comm_router
+    app.include_router(map_comm_router)
+    print("✅ AI-Map Communication layer loaded")
+except Exception as _e:
+    print(f"  ⚠️ AI-Map Communication skipped: {_e}")
 
 # Mount AI Tools Router (KMZ upload, PDF generation, etc.)
-from routers.tools_router import router as tools_router
-app.include_router(tools_router)
+try:
+    from routers.tools_router import router as tools_router
+    app.include_router(tools_router)
+except Exception as _e:
+    print(f"  ⚠️ Tools Router skipped: {_e}")
 
 # Mount File Management Router (File uploads for all ERP modules)
-from routers.files_router import router as files_router
-app.include_router(files_router)
+try:
+    from routers.files_router import router as files_router
+    app.include_router(files_router)
+except Exception as _e:
+    print(f"  ⚠️ Files Router skipped: {_e}")
 
 # Mount ERP-GIS Spatial Integration Router
-from routers.erp_spatial_router import router as erp_spatial_router
-app.include_router(erp_spatial_router)
-print("✅ ERP-GIS Spatial Integration router loaded")
+try:
+    from routers.erp_spatial_router import router as erp_spatial_router
+    app.include_router(erp_spatial_router)
+    print("✅ ERP-GIS Spatial Integration router loaded")
+except Exception as _e:
+    print(f"  ⚠️ ERP-GIS Spatial Router skipped: {_e}")
 
-from routers.spatial_entity_router import router as spatial_entity_router
-app.include_router(spatial_entity_router)
-print("✅ Unified Spatial Entity router loaded")
+try:
+    from routers.spatial_entity_router import router as spatial_entity_router
+    app.include_router(spatial_entity_router)
+    print("✅ Unified Spatial Entity router loaded")
+except Exception as _e:
+    print(f"  ⚠️ Spatial Entity Router skipped: {_e}")
 
 # Mount Employees Router (HR Management)
-from routers.employees_router import router as employees_router
-app.include_router(employees_router)
-print("✅ Employees router loaded")
+try:
+    from routers.employees_router import router as employees_router
+    app.include_router(employees_router)
+    print("✅ Employees router loaded")
+except Exception as _e:
+    print(f"  ⚠️ Employees Router skipped: {_e}")
 
 # Mount Departments Router (HR Management)
-from routers.departments_router import router as departments_router
-app.include_router(departments_router)
-print("✅ Departments router loaded")
+try:
+    from routers.departments_router import router as departments_router
+    app.include_router(departments_router)
+    print("✅ Departments router loaded")
+except Exception as _e:
+    print(f"  ⚠️ Departments Router skipped: {_e}")
 
 # Mount Admin Control Center Router (System Management)
-from routers.admin_control_center_router import router as admin_control_center_router
-app.include_router(admin_control_center_router)
-print("✅ Admin Control Center router loaded")
+try:
+    from routers.admin_control_center_router import router as admin_control_center_router
+    app.include_router(admin_control_center_router)
+    print("✅ Admin Control Center router loaded")
+except Exception as _e:
+    print(f"  ⚠️ Admin Control Center Router skipped: {_e}")
 
 # Mount GIS Professional Router (Projects → Layers → Features)
-from routers.gis_professional_router import router as gis_professional_router
-app.include_router(gis_professional_router)
-print("✅ GIS Professional API loaded (Layers & Features)")
+try:
+    from routers.gis_professional_router import router as gis_professional_router
+    app.include_router(gis_professional_router)
+    print("✅ GIS Professional API loaded (Layers & Features)")
+except Exception as _e:
+    print(f"  ⚠️ GIS Professional Router skipped: {_e}")
+
+# Mount GIS Binding Validation Router (ERP-to-GIS compliance)
+try:
+    from routers.gis_binding_router import router as gis_binding_router
+    app.include_router(gis_binding_router)
+    print("✅ GIS Binding Validation API loaded (/api/v1/gis/binding/*)")
+except Exception as _e:
+    print(f"  ⚠️ GIS Binding Router skipped: {_e}")
+
+try:
+    from routers.gis_governance_router import router as gis_governance_router
+    app.include_router(gis_governance_router)
+    print("✅ GIS Governance API loaded (/api/v1/gis/governance/*)")
+except Exception as _e:
+    print(f"  ⚠️ GIS Governance Router skipped: {_e}")
+
+# Mount GIS Core Router (/gis/upload, /gis/report, /gis/projects, etc.)
+try:
+    from routers.gis_router import router as gis_core_router
+    app.include_router(gis_core_router)
+    print("✅ GIS Core Router loaded (/gis/upload, /gis/report, ...)")
+except Exception as _e:
+    print(f"  ⚠️ GIS Core Router skipped: {_e}")
 
 # Mount Context-Aware Import Router (HR + Assets with project/site binding)
-from routers.import_router import router as import_router
-app.include_router(import_router)
+try:
+    from routers.import_router import router as import_router
+    app.include_router(import_router)
+except Exception as _e:
+    print(f"  ⚠️ Import Router skipped: {_e}")
 print("✅ Context-Aware Import router loaded")
 
 # Mount Review Workflow Router (Multi-department approval — Phase v3.0)
@@ -240,6 +313,14 @@ try:
 except Exception as e:
     print(f"⚠️ Approval Workflow router not loaded: {e}")
 
+# Mount Correspondence Router (PHASE CORRESPONDENCE-01)
+try:
+    from routers.correspondence_router import router as correspondence_router
+    app.include_router(correspondence_router, prefix="/api/v1/correspondence")
+    print("✅ Correspondence router loaded (incoming / outgoing / internal memos)")
+except Exception as e:
+    print(f"⚠️ Correspondence router not loaded: {e}")
+
 # Mount Contracts Router (PHASE CONTRACTS-01)
 try:
     from routers.contracts_router import router as contracts_router
@@ -247,6 +328,22 @@ try:
     print("✅ Contracts router loaded (contractors / contracts / project linkage)")
 except Exception as e:
     print(f"⚠️ Contracts router not loaded: {e}")
+
+# Mount Map Layers Router (UNIFIED MAP)
+try:
+    from routers.map_layers_router import router as map_layers_router
+    app.include_router(map_layers_router)
+    print("✅ Map Layers router loaded (/api/v1/map/layers)")
+except Exception as e:
+    print(f"⚠️ Map Layers router not loaded: {e}")
+
+# Mount Engineering Core Router (SOVEREIGN ENGINEERING LAYER)
+try:
+    from routers.engineering_core_router import router as engineering_core_router
+    app.include_router(engineering_core_router)
+    print("✅ Engineering Core router loaded (/api/v1/engineering/*)")
+except Exception as e:
+    print(f"⚠️ Engineering Core router not loaded: {e}")
 
 # Mount Project Control Router (PHASE PROJECT-CONTROL-01)
 try:
@@ -263,6 +360,14 @@ try:
     print("✅ Revenue router loaded (customers / invoices / collections)")
 except Exception as e:
     print(f"⚠️ Revenue router not loaded: {e}")
+
+# Mount Operations/Assets Router (PHASE OPERATIONS-01)
+try:
+    from routers.operations_router import router as operations_router
+    app.include_router(operations_router)
+    print("✅ Operations router loaded (assets / work_orders / asset_types)")
+except Exception as e:
+    print(f"⚠️ Operations router not loaded: {e}")
 
 # Mount Fleet Router (PHASE VEHICLES-01)
 try:
@@ -288,6 +393,14 @@ try:
 except Exception as e:
     print(f"⚠️ HR Structure router not loaded: {e}")
 
+# Mount HR Attendance & Leave Router (PHASE HR-02)
+try:
+    from routers.hr_attendance_router import router as hr_attendance_router
+    app.include_router(hr_attendance_router)
+    print("✅ HR Attendance & Leave router loaded (/api/v1/hr/attendance + leave-requests)")
+except Exception as e:
+    print(f"⚠️ HR Attendance & Leave router not loaded: {e}")
+
 # Mount Integration Router (PHASE FINAL-INTEGRATION-01)
 try:
     from routers.integration_router import router as integration_router
@@ -311,6 +424,13 @@ try:
     print("✅ Corridors S12 router loaded (/api/v1/corridors)")
 except Exception as e:
     print(f"⚠️ Corridors router not loaded: {e}")
+
+try:
+    from routers.system_router import router as system_router
+    app.include_router(system_router)
+    print("✅ System router loaded (/api/v1/system)")
+except Exception as e:
+    print(f"⚠️ System router not loaded: {e}")
 
 # Set system state for health check endpoints
 try:
@@ -354,6 +474,17 @@ async def startup_event():
             print("  ✓ Connection pool for tenant middleware initialized")
         except Exception as pool_err:
             print(f"  ❌ Connection pool initialization failed: {pool_err}")
+
+    # Identity engine initialization (required for /api/v1/identity/auth/login)
+    if initialize_identity_engine is not None:
+        try:
+            import db as _db_mod
+            _identity_pool = _db_mod.get_pool()
+            _jwt_secret = os.getenv("JWT_SECRET", "change-me-in-production")
+            initialize_identity_engine(_identity_pool, _jwt_secret)
+            print("  ✓ Identity engine initialized")
+        except Exception as id_err:
+            print(f"  ⚠️ Identity engine initialization failed: {id_err}")
 
     # Bootstrap Corridors S12 schema
     try:

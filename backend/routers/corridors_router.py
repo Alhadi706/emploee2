@@ -847,6 +847,29 @@ async def create_corridor(
             json.dumps(payload.metadata),
         )
 
+    # ── Cross-write to gis_core.map_features (unified map) ──────────────────
+    try:
+        coords = json.loads(row["geometry"]) if isinstance(row["geometry"], str) else row["geometry"]
+        geojson = json.dumps({"type": "LineString", "coordinates": coords})
+        async with pool.acquire() as conn2:
+            await conn2.execute(
+                """INSERT INTO gis_core.map_features
+                   (tenant_id, name, category, department, feature_type, geometry, properties, color, created_by, status)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
+                   ON CONFLICT DO NOTHING""",
+                uuid.UUID(tenant_id),
+                payload.name,
+                "maintenance_corridor",
+                "maintenance",
+                "LineString",
+                geojson,
+                json.dumps({"corridor_id": str(row["corridor_id"]), "buffer_meters": payload.buffer_meters}),
+                "#f97316",
+                x_user_role or "maintenance",
+            )
+    except Exception as _e:
+        log.warning("cross-write to gis_core.map_features failed: %s", _e)
+
     return {
         "corridor_id":   str(row["corridor_id"]),
         "name":          row["name"],

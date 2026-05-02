@@ -220,9 +220,10 @@ async def list_employees(
     pool: asyncpg.Pool = Depends(get_pool),
     user: dict = Depends(require_hr_access)
 ):
-    """List employees (HR/ADMIN only)"""
+    """List employees (HR/ADMIN only) with tenant isolation"""
     employees = await hr_core.list_employees(
         pool,
+        tenant_id=user.get('tenant_id'),
         department=department,
         status=status,
         limit=limit,

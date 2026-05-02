@@ -243,8 +243,10 @@ class IdentityEngine:
             # Get user
             row = await conn.fetchrow("""
                 SELECT 
-                    user_id, tenant_id, name, email, phone,
-                    user_type, status, created_at, last_login_at,
+                    user_id, tenant_id,
+                    COALESCE(full_name, username, email) AS name,
+                    email, phone,
+                    is_active, created_at, last_login,
                     metadata
                 FROM users
                 WHERE user_id = $1
@@ -266,12 +268,28 @@ class IdentityEngine:
                     AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
                 """, user_id)
                 roles = [r['role_name'] for r in role_rows]
-                
-                perm_rows = await conn.fetch("""
-                    SELECT permission_name
-                    FROM get_user_permissions($1)
-                """, user_id)
-                permissions = [p['permission_name'] for p in perm_rows]
+
+                try:
+                    perm_rows = await conn.fetch("""
+                        SELECT permission_name
+                        FROM get_user_permissions($1)
+                    """, user_id)
+                    permissions = [p['permission_name'] for p in perm_rows]
+                except Exception as e:
+                    # Fallback for deployments missing get_user_permissions() DB function.
+                    logger.warning(f"get_user_permissions() unavailable, using roles.permissions fallback: {e}")
+                    perm_rows = await conn.fetch("""
+                        SELECT DISTINCT p.permission_name
+                        FROM user_roles ur
+                        JOIN roles r ON ur.role_id = r.role_id
+                        LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(r.permissions, '[]'::jsonb)) rp(permission_code) ON TRUE
+                        LEFT JOIN permissions p ON p.permission_code = rp.permission_code
+                        WHERE ur.user_id = $1
+                          AND ur.is_active = TRUE
+                          AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+                          AND p.permission_name IS NOT NULL
+                    """, user_id)
+                    permissions = [p['permission_name'] for p in perm_rows]
             
             return User(
                 user_id=str(row['user_id']),
@@ -279,12 +297,12 @@ class IdentityEngine:
                 name=row['name'],
                 email=row['email'],
                 phone=row['phone'],
-                user_type=UserType(row['user_type']),
-                status=UserStatus(row['status']),
+                user_type=UserType.OPERATOR,
+                status=UserStatus.ACTIVE if row['is_active'] else UserStatus.INACTIVE,
                 roles=roles,
                 permissions=permissions,
                 created_at=row['created_at'],
-                last_login_at=row['last_login_at'],
+                last_login_at=row['last_login'],
                 metadata=row['metadata']
             )
     
@@ -468,7 +486,7 @@ class IdentityEngine:
             row = await conn.fetchrow("""
                 SELECT 
                     user_id, tenant_id, password_hash, password_salt,
-                    status, failed_login_attempts, locked_until
+                    is_active, failed_login_attempts, locked_until
                 FROM users
                 WHERE email = $1
             """, email)
@@ -479,17 +497,16 @@ class IdentityEngine:
             
             user_id = str(row['user_id'])
             tenant_id = str(row['tenant_id'])
-            
-            # Check if account is locked
-            if row['status'] == UserStatus.LOCKED.value:
-                if row['locked_until'] and row['locked_until'] > datetime.now():
-                    logger.warning(f"Authentication failed: account locked ({email})")
-                    raise ValueError("Account is temporarily locked. Please try again later.")
-            
+
+            # Check temporary lock
+            if row['locked_until'] and row['locked_until'] > datetime.now():
+                logger.warning(f"Authentication failed: account locked ({email})")
+                raise ValueError("Account is temporarily locked. Please try again later.")
+
             # Check if account is active
-            if row['status'] not in [UserStatus.ACTIVE.value, UserStatus.PENDING_VERIFICATION.value]:
-                logger.warning(f"Authentication failed: account {row['status']} ({email})")
-                raise ValueError(f"Account is {row['status']}")
+            if not row['is_active']:
+                logger.warning(f"Authentication failed: inactive account ({email})")
+                raise ValueError("Account is inactive")
             
             # Verify password
             if not self._verify_password(password, row['password_hash'], row['password_salt']):
@@ -503,8 +520,7 @@ class IdentityEngine:
                         UPDATE users
                         SET 
                             failed_login_attempts = $1,
-                            locked_until = $2,
-                            status = 'locked'
+                            locked_until = $2
                         WHERE user_id = $3
                     """, failed_attempts, locked_until, user_id)
                     
@@ -519,6 +535,15 @@ class IdentityEngine:
                 
                 logger.warning(f"Authentication failed: invalid password ({email})")
                 raise ValueError("Invalid email or password")
+
+            # Successful login: clear lock counters and update last login
+            await conn.execute("""
+                UPDATE users
+                SET failed_login_attempts = 0,
+                    locked_until = NULL,
+                    last_login = NOW()
+                WHERE user_id = $1
+            """, user_id)
             
             # Generate tokens
             access_token = self._generate_jwt_token(user_id, tenant_id)
@@ -939,19 +964,31 @@ class IdentityEngine:
     # ========================================================================
     
     def _hash_password(self, password: str) -> Tuple[str, str]:
-        """Hash password with bcrypt"""
-        salt = bcrypt.gensalt()
-        password_hash = bcrypt.hashpw(password.encode('utf-8'), salt)
-        return password_hash.decode('utf-8'), salt.decode('utf-8')
+        """Hash password with PBKDF2-SHA256 (Government Standard)"""
+        import hashlib, secrets
+        salt = secrets.token_hex(16)
+        password_hash = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 100000).hex()
+        return password_hash, salt
     
     
     def _verify_password(self, password: str, password_hash: str, salt: str) -> bool:
-        """Verify password against hash"""
+        """Verify password against hash using PBKDF2-SHA256 (Primary) or Bcrypt (Legacy)"""
         try:
-            return bcrypt.checkpw(
-                password.encode('utf-8'),
-                password_hash.encode('utf-8')
-            )
+            import hashlib
+            # Try PBKDF2-SHA256 first (New standard)
+            computed = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 100000).hex()
+            if computed == password_hash:
+                return True
+            
+            # Fallback for Bcrypt (Old accounts)
+            if password_hash.startswith('$2b$') or password_hash.startswith('$2a$'):
+                return bcrypt.checkpw(
+                    password.encode('utf-8'),
+                    password_hash.encode('utf-8')
+                )
+            
+            return False
+            
         except Exception as e:
             logger.error(f"Password verification error: {e}")
             return False
@@ -998,11 +1035,47 @@ class IdentityEngine:
         refresh_token_hash = self._hash_token(refresh_token)
         
         async with self.db_pool.acquire() as conn:
-            session_id = await conn.fetchval(
-                "SELECT create_user_session($1, $2, $3, $4, $5, NOW() + INTERVAL '24 hours')",
-                user_id, token_hash, refresh_token_hash, ip_address, user_agent
-            )
-            return str(session_id)
+            try:
+                session_id = await conn.fetchval(
+                    "SELECT create_user_session($1, $2, $3, $4, $5, NOW() + INTERVAL '24 hours')",
+                    user_id, token_hash, refresh_token_hash, ip_address, user_agent
+                )
+                return str(session_id)
+            except Exception as e:
+                # Some deployments do not include create_user_session() helper.
+                # Fallback to direct insert in user_sessions.
+                logger.warning(f"create_user_session() unavailable, using direct insert fallback: {e}")
+                session_id = await conn.fetchval(
+                    """
+                    INSERT INTO user_sessions (
+                        user_id,
+                        tenant_id,
+                        token_hash,
+                        refresh_token_hash,
+                        ip_address,
+                        user_agent,
+                        expires_at,
+                        is_active
+                    ) VALUES (
+                        $1::uuid,
+                        $2::uuid,
+                        $3,
+                        $4,
+                        $5::inet,
+                        $6,
+                        NOW() + INTERVAL '24 hours',
+                        TRUE
+                    )
+                    RETURNING session_id
+                    """,
+                    user_id,
+                    tenant_id,
+                    token_hash,
+                    refresh_token_hash,
+                    ip_address,
+                    user_agent,
+                )
+                return str(session_id)
     
     
     async def _assign_default_role(

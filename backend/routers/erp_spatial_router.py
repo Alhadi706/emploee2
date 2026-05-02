@@ -18,8 +18,28 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import json
 import os
+import logging
+
+try:
+    from spatial_bridge import install_spatial_bridge
+except Exception:
+    install_spatial_bridge = None
 
 router = APIRouter(prefix="/api/v1/erp-spatial", tags=["ERP-GIS Integration"])
+logger = logging.getLogger(__name__)
+_SPATIAL_BRIDGE_READY = False
+
+
+def ensure_spatial_bridge_installed(conn) -> None:
+    """Install spatial bridge triggers once per process; fail-safe if unavailable."""
+    global _SPATIAL_BRIDGE_READY
+    if _SPATIAL_BRIDGE_READY:
+        return
+    if install_spatial_bridge is None:
+        logger.warning("Spatial Bridge installer module not available")
+        return
+    install_spatial_bridge(conn)
+    _SPATIAL_BRIDGE_READY = True
 
 # ═══════════════════════════════════════════════════════════════
 # DATABASE CONNECTION
@@ -29,7 +49,7 @@ def get_db_connection():
     """Get PostgreSQL connection with PostGIS"""
     return psycopg2.connect(
         host=os.getenv("DB_HOST", "localhost"),
-        port=os.getenv("DB_PORT", "5432"),
+        port=int(os.getenv("DB_PORT", "5433")),
         database=os.getenv("DB_NAME", "digital_employees"),
         user=os.getenv("DB_USER", "digital"),
         password=os.getenv("DB_PASSWORD", ""),
@@ -175,7 +195,8 @@ async def create_asset_spatial(asset: AssetSpatialCreate):
 
 @router.get("/assets/geojson")
 async def get_assets_geojson(
-    health_threshold: Optional[float] = Query(None, description="Filter by health score below threshold")
+    health_threshold: Optional[float] = Query(None, description="Filter by health score below threshold"),
+    tenant_id: Optional[str] = Query(None, description="Tenant ID for scoped query"),
 ):
     """Get all assets as GeoJSON FeatureCollection with health-based styling"""
     conn = get_db_connection()
@@ -189,23 +210,25 @@ async def get_assets_geojson(
                 asset_type,
                 status,
                 health_score,
-                department,
-                location,
-                latitude,
-                longitude,
+                department_owner AS department,
+                '' AS location,
+                ST_X(ST_Centroid(geometry)) AS longitude,
+                ST_Y(ST_Centroid(geometry)) AS latitude,
                 ST_AsGeoJSON(geometry) as geom_json,
-                created_at,
-                updated_at
+                created_at
             FROM workspace.assets
             WHERE geometry IS NOT NULL
         """
         
         params = []
+        if tenant_id:
+            query += " AND tenant_id = %s"
+            params.append(tenant_id)
         if health_threshold is not None:
             query += " AND health_score < %s"
             params.append(health_threshold)
         
-        query += " ORDER BY health_score ASC"
+        query += " ORDER BY health_score ASC LIMIT 500"
         
         cur.execute(query, params)
         assets = cur.fetchall()
@@ -267,9 +290,11 @@ async def get_asset_spatial(asset_id: int):
         cur.execute("""
             SELECT 
                 asset_id, asset_name, asset_type, status, health_score,
-                department, location, latitude, longitude,
+                department_owner AS department, '' AS location,
+                ST_Y(ST_Centroid(geometry)) AS latitude,
+                ST_X(ST_Centroid(geometry)) AS longitude,
                 ST_AsGeoJSON(geometry) as geom_json,
-                created_at, updated_at
+                created_at
             FROM workspace.assets
             WHERE asset_id = %s
         """, (asset_id,))
@@ -408,72 +433,86 @@ async def link_work_order_spatial(link: WorkOrderSpatialLink):
 
 @router.get("/work-orders/geojson")
 async def get_work_orders_geojson(
+    tenant_id: Optional[str] = Query(None, description="Tenant UUID"),
     status: Optional[str] = Query(None, description="Filter by status")
 ):
-    """Get all work orders as GeoJSON with asset locations"""
+    """Get work orders as GeoJSON — uses project location since work_orders lacks geometry"""
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="tenant_id is required")
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        
+
         query = """
-            SELECT 
-                wo.work_order_id,
-                wo.asset_id,
-                wo.work_order_type,
+            SELECT
+                wo.id,
+                wo.work_order_number,
+                wo.title,
+                wo.title_ar,
+                wo.work_type,
                 wo.priority,
                 wo.status,
-                a.asset_name,
-                a.asset_type,
-                a.health_score,
-                ST_AsGeoJSON(wo.geometry) as geom_json,
-                wo.created_at
-            FROM workspace.work_orders_spatial wo
-            JOIN workspace.assets a ON wo.asset_id = a.asset_id
-            WHERE wo.geometry IS NOT NULL
+                wo.scheduled_date,
+                wo.estimated_cost,
+                p.id        AS project_id,
+                p.name      AS project_name,
+                p.latitude  AS lat,
+                p.longitude AS lon,
+                CASE
+                    WHEN p.geometry IS NOT NULL
+                        THEN ST_AsGeoJSON(p.geometry)
+                    WHEN p.latitude IS NOT NULL AND p.longitude IS NOT NULL
+                        THEN ST_AsGeoJSON(ST_SetSRID(ST_MakePoint(p.longitude::float, p.latitude::float), 4326))
+                    ELSE NULL
+                END AS geom_json
+            FROM workspace.work_orders wo
+            JOIN workspace.projects p ON wo.project_id = p.id
+            WHERE p.tenant_id = %s
+              AND p.deleted_at IS NULL
+              AND (p.geometry IS NOT NULL OR (p.latitude IS NOT NULL AND p.longitude IS NOT NULL))
         """
-        
-        params = []
+
+        params: list = [tenant_id]
         if status:
             query += " AND wo.status = %s"
             params.append(status)
-        
+
         cur.execute(query, params)
         work_orders = cur.fetchall()
-        
+
+        color_map = {'critical': 'red', 'high': 'orange', 'normal': 'blue', 'low': 'green'}
+
         features = []
         for wo in work_orders:
-            # Color by priority
-            color_map = {
-                'critical': 'red',
-                'high': 'orange',
-                'normal': 'blue',
-                'low': 'green'
-            }
-            
+            if not wo['geom_json']:
+                continue
             features.append({
                 "type": "Feature",
-                "id": f"wo-{wo['work_order_id']}",
+                "id": f"wo-{wo['id']}",
                 "geometry": json.loads(wo['geom_json']),
                 "properties": {
-                    "work_order_id": wo['work_order_id'],
-                    "asset_id": wo['asset_id'],
-                    "asset_name": wo['asset_name'],
-                    "asset_type": wo['asset_type'],
-                    "work_order_type": wo['work_order_type'],
+                    "id": wo['id'],
+                    "work_order_number": wo['work_order_number'],
+                    "title": wo['title'],
+                    "title_ar": wo['title_ar'],
+                    "work_type": wo['work_type'],
                     "priority": wo['priority'],
                     "status": wo['status'],
-                    "marker_color": color_map.get(wo['priority'].lower(), 'blue'),
-                    "health_score": float(wo['health_score']) if wo['health_score'] else 100.0
+                    "scheduled_date": wo['scheduled_date'].isoformat() if wo['scheduled_date'] else None,
+                    "estimated_cost": float(wo['estimated_cost']) if wo['estimated_cost'] else 0,
+                    "project_id": wo['project_id'],
+                    "project_name": wo['project_name'],
+                    "marker_color": color_map.get((wo['priority'] or 'normal').lower(), 'blue')
                 }
             })
-        
+
         return {
             "type": "FeatureCollection",
             "features": features,
-            "metadata": {
-                "total_work_orders": len(features)
-            }
+            "metadata": {"total_work_orders": len(features), "tenant_id": tenant_id}
         }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
 
@@ -561,40 +600,67 @@ async def create_project_boundary(boundary: ProjectBoundary):
         conn.close()
 
 @router.get("/projects/geojson")
-async def get_projects_geojson():
-    """Get all project boundaries as GeoJSON"""
+async def get_projects_geojson(
+    tenant_id: Optional[str] = Query(None, description="Tenant UUID")
+):
+    """Get all projects as GeoJSON — queries workspace.projects directly"""
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="tenant_id is required")
     conn = get_db_connection()
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT 
-                project_id, project_name, boundary_type,
-                ST_AsGeoJSON(geometry) as geom_json,
-                description, created_at
-            FROM workspace.project_boundaries
-            WHERE geometry IS NOT NULL
-        """)
-        
+            SELECT
+                id,
+                name,
+                status,
+                budget,
+                start_date,
+                end_date,
+                latitude,
+                longitude,
+                CASE
+                    WHEN geometry IS NOT NULL
+                        THEN ST_AsGeoJSON(geometry)
+                    WHEN latitude IS NOT NULL AND longitude IS NOT NULL
+                        THEN ST_AsGeoJSON(ST_SetSRID(ST_MakePoint(longitude::float, latitude::float), 4326))
+                    ELSE NULL
+                END AS geom_json
+            FROM workspace.projects
+            WHERE tenant_id = %s
+              AND deleted_at IS NULL
+              AND (geometry IS NOT NULL OR (latitude IS NOT NULL AND longitude IS NOT NULL))
+        """, (tenant_id,))
+
         projects = cur.fetchall()
-        
+
         features = []
         for proj in projects:
+            if not proj['geom_json']:
+                continue
             features.append({
                 "type": "Feature",
-                "id": f"project-{proj['project_id']}",
+                "id": f"project-{proj['id']}",
                 "geometry": json.loads(proj['geom_json']),
                 "properties": {
-                    "project_id": proj['project_id'],
-                    "project_name": proj['project_name'],
-                    "boundary_type": proj['boundary_type'],
-                    "description": proj['description']
+                    "id": proj['id'],
+                    "name": proj['name'],
+                    "status": proj['status'],
+                    "budget": float(proj['budget']) if proj['budget'] else 0,
+                    "start_date": proj['start_date'].isoformat() if proj['start_date'] else None,
+                    "end_date": proj['end_date'].isoformat() if proj['end_date'] else None,
+                    "lat": float(proj['latitude']) if proj['latitude'] else None,
+                    "lon": float(proj['longitude']) if proj['longitude'] else None
                 }
             })
-        
+
         return {
             "type": "FeatureCollection",
-            "features": features
+            "features": features,
+            "metadata": {"total": len(features), "tenant_id": tenant_id}
         }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
 
@@ -1018,5 +1084,599 @@ async def navigate_map_to_asset(
             "distance_meters": float(asset['distance_meters']),
             "erp_url": f"/dashboard/admin-gateway/assets/registry?highlight={asset['asset_id']}"
         }
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════
+# EMPLOYEES GEOJSON — طبقة الموظفين المكانية
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/employees/geojson")
+async def get_employees_geojson(
+    tenant_id: Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    active_only: bool = Query(True),
+):
+    """Get employees as GeoJSON FeatureCollection — coordinates derived from project/site"""
+    conn = get_db_connection()
+    try:
+        ensure_spatial_bridge_installed(conn)
+        cur = conn.cursor()
+
+        filters = ["COALESCE(ps.latitude, p.latitude) IS NOT NULL", "COALESCE(ps.longitude, p.longitude) IS NOT NULL"]
+        params: list = []
+
+        if tenant_id:
+            filters.append("(p.tenant_id = %s OR p.tenant_id IS NULL)")
+            params.append(tenant_id)
+        if department:
+            filters.append("COALESCE(pos.department, '') = %s")
+            params.append(department)
+        if active_only:
+            filters.append("COALESCE(e.employment_status, 'active') != 'terminated'")
+
+        where = " AND ".join(filters)
+
+        cur.execute(f"""
+            SELECT
+                e.id,
+                CONCAT_WS(' ', e.first_name, e.last_name) AS name,
+                COALESCE(pos.position_name_ar, pos.position_name, 'موظف') AS role,
+                COALESCE(pos.department, 'غير محدد') AS department,
+                COALESCE(ps.latitude, p.latitude) AS latitude,
+                COALESCE(ps.longitude, p.longitude) AS longitude,
+                CASE WHEN ps.id IS NOT NULL THEN 'site' ELSE 'project' END AS location_source,
+                e.project_id,
+                e.site_id,
+                e.hire_date,
+                COALESCE(g.grade_name_ar, g.grade_name) AS salary_grade,
+                e.employment_status AS contract_type,
+                p.name AS project_name,
+                p.status AS project_status
+            FROM hr_core.employees e
+            LEFT JOIN hr_core.positions pos ON pos.id = e.position_id
+            LEFT JOIN hr_core.grades g ON g.id = e.grade_id
+            LEFT JOIN workspace.project_sites ps ON ps.id::text = e.site_id::text
+            LEFT JOIN workspace.projects p ON p.id::text = e.project_id::text
+            WHERE {where}
+        """, params)
+
+        rows = cur.fetchall()
+        features = []
+        for emp in rows:
+            features.append({
+                "type": "Feature",
+                "id": f"emp-{emp['id']}",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [float(emp['longitude']), float(emp['latitude'])]
+                },
+                "properties": {
+                    "entity_type": "employee",
+                    "id": emp['id'],
+                    "name": emp['name'],
+                    "role": emp['role'],
+                    "department": emp['department'],
+                    "location_source": emp['location_source'],
+                    "project_id": emp['project_id'],
+                    "project_name": emp['project_name'],
+                    "project_status": emp['project_status'],
+                    "hire_date": str(emp['hire_date']) if emp['hire_date'] else None,
+                    "salary_grade": emp['salary_grade'],
+                    "contract_type": emp['contract_type'],
+                    "erp_url": f"/dashboard/admin-gateway/hr/employees?id={emp['id']}",
+                    "popup_title": emp['name'],
+                    "popup_subtitle": f"{emp['department']} — {emp['project_name'] or 'غير محدد'}",
+                }
+            })
+
+        return {
+            "type": "FeatureCollection",
+            "features": features,
+            "metadata": {
+                "total_employees": len(features),
+                "tenant_id": tenant_id,
+                "layer": "employees"
+            }
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch employees: {str(e)}")
+    finally:
+        conn.close()
+
+
+@router.post("/spatial-bridge/install")
+async def install_spatial_bridge_triggers():
+    """Install/refresh automatic ERP->GIS synchronization triggers."""
+    conn = get_db_connection()
+    try:
+        ensure_spatial_bridge_installed(conn)
+        return {
+            "success": True,
+            "message": "Spatial Bridge triggers installed",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Spatial Bridge install failed: {str(e)}")
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════
+# UNIFIED GEOJSON — طبقة موحدة مفلترة بالصلاحيات
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/unified/geojson")
+async def get_unified_geojson(
+    tenant_id: Optional[str] = Query(None),
+    layers: Optional[str] = Query("assets,employees,work_orders,projects,warehouses,contracts,finance"),
+    department: Optional[str] = Query(None),
+):
+    """
+    Unified GeoJSON combining all spatial layers into one FeatureCollection.
+    Client filters by 'layers' param (comma-separated):
+      assets, employees, work_orders, projects, monitoring
+    Role-based filtering is enforced by the calling frontend via layer param.
+    """
+    requested = {l.strip() for l in (layers or "").split(",") if l.strip()}
+    conn = get_db_connection()
+    try:
+        ensure_spatial_bridge_installed(conn)
+        cur = conn.cursor()
+        all_features: list = []
+        tid_filter = "AND tenant_id = %s" if tenant_id else ""
+        tid_param = [tenant_id] if tenant_id else []
+
+        # ── Assets ──────────────────────────────────────────────
+        if "assets" in requested:
+            cur.execute(f"""
+                SELECT asset_id, asset_name, asset_type, status, health_score,
+                       ST_X(geometry::geometry) as lon,
+                       ST_Y(geometry::geometry) as lat,
+                       department_owner, tenant_id
+                FROM workspace.assets
+                WHERE geometry IS NOT NULL
+                  AND deleted_at IS NULL
+                  {tid_filter}
+            """, tid_param)
+            for a in cur.fetchall():
+                all_features.append({
+                    "type": "Feature",
+                    "id": f"asset-{a['asset_id']}",
+                    "geometry": {"type": "Point", "coordinates": [float(a['lon']), float(a['lat'])]},
+                    "properties": {
+                        "entity_type": "asset",
+                        "id": a['asset_id'],
+                        "name": a['asset_name'],
+                        "asset_type": a['asset_type'],
+                        "status": a['status'],
+                        "health_score": float(a['health_score']) if a['health_score'] else None,
+                        "department": a['department_owner'],
+                        "erp_url": f"/dashboard/admin-gateway/assets/registry?id={a['asset_id']}",
+                        "popup_title": a['asset_name'],
+                        "popup_subtitle": f"{a['asset_type']} — {a['status']}",
+                        "color": "#22c55e" if (a['health_score'] or 0) >= 70 else ("#f97316" if (a['health_score'] or 0) >= 40 else "#ef4444"),
+                    }
+                })
+
+        # ── Employees ───────────────────────────────────────────
+        if "employees" in requested:
+             dept_filter = "AND COALESCE(pos.department, '') = %s" if department else ""
+            dept_param = [department] if department else []
+            cur.execute(f"""
+              SELECT e.id,
+                  CONCAT_WS(' ', e.first_name, e.last_name) AS name,
+                  COALESCE(pos.department, 'غير محدد') AS department,
+                  COALESCE(pos.position_name_ar, pos.position_name, 'موظف') AS role,
+                  COALESCE(ps.latitude, p.latitude) AS latitude,
+                  COALESCE(ps.longitude, p.longitude) AS longitude,
+                  CASE WHEN ps.id IS NOT NULL THEN 'site' ELSE 'project' END AS location_source,
+                  p.name as project_name
+              FROM hr_core.employees e
+              LEFT JOIN hr_core.positions pos ON pos.id = e.position_id
+              LEFT JOIN workspace.project_sites ps ON ps.id::text = e.site_id::text
+              LEFT JOIN workspace.projects p ON p.id::text = e.project_id::text
+              WHERE COALESCE(ps.latitude, p.latitude) IS NOT NULL
+                {("AND (p.tenant_id = %s OR p.tenant_id IS NULL)" if tenant_id else "")}
+                  {dept_filter}
+            """, tid_param + dept_param)
+            for e in cur.fetchall():
+                all_features.append({
+                    "type": "Feature",
+                    "id": f"emp-{e['id']}",
+                    "geometry": {"type": "Point", "coordinates": [float(e['longitude']), float(e['latitude'])]},
+                    "properties": {
+                        "entity_type": "employee",
+                        "id": e['id'],
+                        "name": e['name'],
+                        "department": e['department'],
+                        "role": e['role'],
+                        "project_name": e['project_name'],
+                        "erp_url": f"/dashboard/admin-gateway/hr/employees?id={e['id']}",
+                        "popup_title": e['name'],
+                        "popup_subtitle": f"{e['department']} — {e['project_name'] or ''}",
+                        "color": "#60a5fa",
+                    }
+                })
+
+        # ── Work Orders ─────────────────────────────────────────
+        if "work_orders" in requested:
+            cur.execute(f"""
+                SELECT wo.work_order_id, wo.title, wo.priority, wo.status,
+                       ST_X(s.geometry::geometry) as lon,
+                       ST_Y(s.geometry::geometry) as lat
+                FROM workspace.work_orders_spatial s
+                JOIN workspace.work_orders wo ON wo.id = s.work_order_id
+                WHERE s.geometry IS NOT NULL
+                  {tid_filter}
+                LIMIT 500
+            """, tid_param)
+            priority_color = {"critical": "#ef4444", "high": "#f97316", "medium": "#eab308", "low": "#22c55e"}
+            for w in cur.fetchall():
+                all_features.append({
+                    "type": "Feature",
+                    "id": f"wo-{w['work_order_id']}",
+                    "geometry": {"type": "Point", "coordinates": [float(w['lon']), float(w['lat'])]},
+                    "properties": {
+                        "entity_type": "work_order",
+                        "id": w['work_order_id'],
+                        "name": w['title'],
+                        "priority": w['priority'],
+                        "status": w['status'],
+                        "erp_url": f"/dashboard/admin-gateway/operations/work-orders?id={w['work_order_id']}",
+                        "popup_title": w['title'],
+                        "popup_subtitle": f"أمر عمل — {w['priority']}",
+                        "color": priority_color.get(w['priority'], "#94a3b8"),
+                    }
+                })
+
+        # ── Warehouses (Procurement) ───────────────────────────────────
+        if "warehouses" in requested:
+            wh_filter = "AND w.tenant_id = %s" if tenant_id else ""
+            cur.execute(f"""
+                SELECT w.id, w.warehouse_name, w.warehouse_type, w.status,
+                       w.location_name, w.latitude, w.longitude, w.project_id,
+                       p.name AS project_name
+                FROM inventory_core.warehouses w
+                LEFT JOIN workspace.projects p ON p.id::text = w.project_id::text
+                WHERE w.latitude IS NOT NULL {wh_filter}
+            """, tid_param if tenant_id else [])
+            wh_colors = {"main":"#6366f1","electrical":"#f59e0b","parts":"#10b981","chemicals":"#ef4444","cold_storage":"#06b6d4"}
+            for w in cur.fetchall():
+                all_features.append({
+                    "type": "Feature",
+                    "id": f"wh-{w['id']}",
+                    "geometry": {"type": "Point", "coordinates": [float(w['longitude']), float(w['latitude'])]},
+                    "properties": {
+                        "entity_type": "warehouse",
+                        "id": w['id'],
+                        "name": w['warehouse_name'],
+                        "warehouse_type": w['warehouse_type'],
+                        "status": w['status'],
+                        "project_name": w['project_name'],
+                        "color": wh_colors.get(w['warehouse_type'], "#8b5cf6"),
+                        "erp_url": f"/dashboard/admin-gateway/procurement/warehouses?id={w['id']}",
+                        "popup_title": w['warehouse_name'],
+                        "popup_subtitle": f"مخزن {w['warehouse_type']}",
+                    }
+                })
+
+        # ── Contracts (Procurement) ────────────────────────────────────
+        if "contracts" in requested:
+            c_filter = "AND cs.tenant_id = %s" if tenant_id else ""
+            cur.execute(f"""
+                SELECT cs.id, cs.contract_title, cs.contract_type, cs.contract_number,
+                       cs.status, cs.contract_value, cs.currency, cs.project_name,
+                       cs.latitude, cs.longitude
+                FROM gis_core.v_contracts_spatial cs
+                WHERE LOWER(cs.status) IN ('active','نشط') {c_filter}
+            """, tid_param if tenant_id else [])
+            for c in cur.fetchall():
+                all_features.append({
+                    "type": "Feature",
+                    "id": f"contract-{c['id']}",
+                    "geometry": {"type": "Point", "coordinates": [float(c['longitude']), float(c['latitude'])]},
+                    "properties": {
+                        "entity_type": "contract",
+                        "id": c['id'],
+                        "name": c['contract_title'],
+                        "contract_type": c['contract_type'],
+                        "contract_number": c['contract_number'],
+                        "status": c['status'],
+                        "project_name": c['project_name'],
+                        "color": "#f59e0b",
+                        "erp_url": f"/dashboard/admin-gateway/procurement/contracts?id={c['id']}",
+                        "popup_title": c['contract_title'],
+                        "popup_subtitle": f"عقد {c['contract_type']}",
+                    }
+                })
+
+        # ── Finance (live join to project coordinates) ─────────────────
+        if "finance" in requested:
+            cur.execute("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM information_schema.tables
+                    WHERE table_schema = 'finance_core' AND table_name = 'expenses'
+                ) AS exists
+            """)
+            fin_exists = cur.fetchone()
+            if fin_exists and fin_exists.get("exists"):
+                fin_filter = "AND (p.tenant_id = %s OR p.tenant_id IS NULL)" if tenant_id else ""
+                cur.execute(f"""
+                    SELECT ex.id,
+                           COALESCE(ex.description, ex.expense_type, 'معاملة مالية') AS title,
+                           ex.amount,
+                           ex.status,
+                           ex.expense_date,
+                           p.name AS project_name,
+                           p.latitude,
+                           p.longitude
+                    FROM finance_core.expenses ex
+                    LEFT JOIN workspace.projects p ON p.id::text = ex.project_id::text
+                    WHERE p.latitude IS NOT NULL
+                    {fin_filter}
+                    ORDER BY ex.expense_date DESC
+                    LIMIT 1500
+                """, tid_param if tenant_id else [])
+                for f in cur.fetchall():
+                    all_features.append({
+                        "type": "Feature",
+                        "id": f"fin-{f['id']}",
+                        "geometry": {"type": "Point", "coordinates": [float(f['longitude']), float(f['latitude'])]},
+                        "properties": {
+                            "entity_type": "finance",
+                            "id": f['id'],
+                            "name": f['title'],
+                            "amount": float(f['amount']) if f.get('amount') is not None else None,
+                            "status": f.get('status'),
+                            "project_name": f.get('project_name'),
+                            "expense_date": str(f['expense_date']) if f.get('expense_date') else None,
+                            "color": "#14b8a6",
+                            "erp_url": f"/dashboard/admin-gateway/finance/expenses?id={f['id']}",
+                            "popup_title": f['title'],
+                            "popup_subtitle": f"مالية — {f.get('project_name') or 'غير محدد'}",
+                        }
+                    })
+
+        return {
+            "type": "FeatureCollection",
+            "features": all_features,
+            "metadata": {
+                "total": len(all_features),
+                "layers": list(requested),
+                "tenant_id": tenant_id
+            }
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Unified GeoJSON failed: {str(e)}")
+    finally:
+        conn.close()
+
+
+
+
+# ═══════════════════════════════════════════════════════════════
+# WAREHOUSES GEOJSON — طبقة المخازن المكانية
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/warehouses/geojson")
+async def get_warehouses_geojson(
+    tenant_id: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+):
+    """Get warehouses as GeoJSON with inventory summary per warehouse"""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        filters = ["w.latitude IS NOT NULL", "w.longitude IS NOT NULL"]
+        params: list = []
+        if tenant_id:
+            filters.append("w.tenant_id = %s")
+            params.append(tenant_id)
+        if status:
+            filters.append("w.status = %s")
+            params.append(status)
+        where = " AND ".join(filters)
+        cur.execute(f"""
+            SELECT w.id, w.warehouse_name, w.warehouse_code, w.warehouse_type,
+                   w.location_name, w.status, w.latitude, w.longitude, w.project_id,
+                   p.name AS project_name, COUNT(sr.id) AS receipt_count
+            FROM inventory_core.warehouses w
+            LEFT JOIN workspace.projects p ON p.id = w.project_id
+            LEFT JOIN inventory_core.stock_receipts sr ON sr.warehouse_id = w.id
+            WHERE {where}
+            GROUP BY w.id, w.warehouse_name, w.warehouse_code, w.warehouse_type,
+                     w.location_name, w.status, w.latitude, w.longitude, w.project_id, p.name
+        """, params)
+        rows = cur.fetchall()
+        type_colors = {"main":"#6366f1","electrical":"#f59e0b","parts":"#10b981","chemicals":"#ef4444","cold_storage":"#06b6d4"}
+        features = []
+        for w in rows:
+            features.append({
+                "type": "Feature", "id": f"wh-{w['id']}",
+                "geometry": {"type": "Point", "coordinates": [float(w['longitude']), float(w['latitude'])]},
+                "properties": {
+                    "entity_type": "warehouse", "id": w['id'],
+                    "name": w['warehouse_name'], "code": w['warehouse_code'],
+                    "warehouse_type": w['warehouse_type'], "location_name": w['location_name'],
+                    "status": w['status'], "project_id": w['project_id'],
+                    "project_name": w['project_name'], "receipt_count": int(w['receipt_count']),
+                    "color": type_colors.get(w['warehouse_type'], "#8b5cf6"),
+                    "erp_url": f"/dashboard/admin-gateway/procurement/warehouses?id={w['id']}",
+                    "popup_title": w['warehouse_name'],
+                    "popup_subtitle": f"مخزن {w['warehouse_type']} — {w['location_name'] or ''}",
+                }
+            })
+        return {"type":"FeatureCollection","features":features,
+                "metadata":{"total_warehouses":len(features),"tenant_id":tenant_id,"layer":"warehouses"}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Warehouses GeoJSON failed: {str(e)}")
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════
+# CONTRACTS GEOJSON — طبقة العقود النشطة
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/contracts/geojson")
+async def get_contracts_geojson(
+    tenant_id: Optional[str] = Query(None),
+    status: Optional[str] = Query("active"),
+):
+    """Get active contracts as GeoJSON — coordinates from linked project"""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        filters = []
+        params: list = []
+        if tenant_id:
+            filters.append("cs.tenant_id = %s")
+            params.append(tenant_id)
+        if status:
+            filters.append("LOWER(cs.status) = LOWER(%s)")
+            params.append(status)
+        where = ("WHERE " + " AND ".join(filters)) if filters else ""
+        cur.execute(f"""
+            SELECT cs.id, cs.tenant_id, cs.contract_number, cs.contract_title,
+                   cs.contract_type, cs.contract_value, cs.currency, cs.status,
+                   cs.start_date, cs.end_date, cs.project_id, cs.project_name,
+                   cs.latitude, cs.longitude, cs.location_name
+            FROM gis_core.v_contracts_spatial cs {where}
+        """, params)
+        rows = cur.fetchall()
+        features = []
+        for c in rows:
+            features.append({
+                "type": "Feature", "id": f"contract-{c['id']}",
+                "geometry": {"type": "Point", "coordinates": [float(c['longitude']), float(c['latitude'])]},
+                "properties": {
+                    "entity_type": "contract", "id": c['id'],
+                    "name": c['contract_title'], "contract_number": c['contract_number'],
+                    "contract_type": c['contract_type'],
+                    "contract_value": float(c['contract_value']) if c['contract_value'] else 0,
+                    "currency": c['currency'], "status": c['status'],
+                    "start_date": str(c['start_date']) if c['start_date'] else None,
+                    "end_date": str(c['end_date']) if c['end_date'] else None,
+                    "project_id": c['project_id'], "project_name": c['project_name'],
+                    "color": "#f59e0b",
+                    "erp_url": f"/dashboard/admin-gateway/procurement/contracts?id={c['id']}",
+                    "popup_title": c['contract_title'],
+                    "popup_subtitle": f"عقد {c['contract_type']} — {c['contract_number']}",
+                }
+            })
+        return {"type":"FeatureCollection","features":features,
+                "metadata":{"total_contracts":len(features),"tenant_id":tenant_id,"layer":"contracts"}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Contracts GeoJSON failed: {str(e)}")
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════
+# VEHICLES GEOJSON — طبقة الأسطول
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/vehicles/geojson")
+async def get_vehicles_geojson(
+    status: Optional[str] = Query(None),
+):
+    """Get fleet vehicles as GeoJSON — location from assigned project"""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        where = "WHERE vs.status = %s" if status else ""
+        params = [status] if status else []
+        cur.execute(f"""
+            SELECT vs.id, vs.vehicle_code, vs.vehicle_name, vs.vehicle_type,
+                   vs.plate_number, vs.make, vs.model, vs.year, vs.status,
+                   vs.assigned_project_id, vs.project_name, vs.latitude, vs.longitude, vs.location_name
+            FROM gis_core.v_vehicles_spatial vs {where}
+        """, params)
+        rows = cur.fetchall()
+        vehicle_colors = {"truck":"#f97316","car":"#3b82f6","crane":"#a855f7","excavator":"#84cc16","bus":"#06b6d4"}
+        features = []
+        for v in rows:
+            features.append({
+                "type": "Feature", "id": f"vehicle-{v['id']}",
+                "geometry": {"type": "Point", "coordinates": [float(v['longitude']), float(v['latitude'])]},
+                "properties": {
+                    "entity_type": "vehicle", "id": v['id'],
+                    "name": v['vehicle_name'], "code": v['vehicle_code'],
+                    "vehicle_type": v['vehicle_type'], "plate_number": v['plate_number'],
+                    "make": v['make'], "model": v['model'], "year": v['year'],
+                    "status": v['status'], "project_name": v['project_name'],
+                    "color": vehicle_colors.get(v['vehicle_type'], "#64748b"),
+                    "erp_url": f"/dashboard/admin-gateway/operations/fleet?id={v['id']}",
+                    "popup_title": v['vehicle_name'],
+                    "popup_subtitle": f"{v['vehicle_type']} — {v['plate_number']}",
+                }
+            })
+        return {"type":"FeatureCollection","features":features,
+                "metadata":{"total_vehicles":len(features),"layer":"vehicles"}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Vehicles GeoJSON failed: {str(e)}")
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════
+# TRANSACTION MAP — خريطة النشاط اللحظي الموحد
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/transaction-map/geojson")
+async def get_transaction_map_geojson(
+    tenant_id: Optional[str] = Query(None),
+    entity_types: Optional[str] = Query("employee,warehouse,contract,vehicle"),
+):
+    """Global Transaction Map — كل كيانات النظام في GeoJSON واحد من gis_core.v_transaction_map"""
+    requested_types = {t.strip() for t in (entity_types or "").split(",") if t.strip()}
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        filters = []
+        params: list = []
+        if requested_types:
+            placeholders = ",".join(["%s"] * len(requested_types))
+            filters.append(f"entity_type IN ({placeholders})")
+            params.extend(list(requested_types))
+        if tenant_id:
+            filters.append("(tenant_id = %s OR tenant_id IS NULL)")
+            params.append(tenant_id)
+        where = ("WHERE " + " AND ".join(filters)) if filters else ""
+        cur.execute(f"""
+            SELECT entity_type, entity_id, entity_name, category,
+                   status, latitude, longitude, tenant_id, project_id, extra_info
+            FROM gis_core.v_transaction_map {where}
+        """, params)
+        rows = cur.fetchall()
+        color_map = {"employee":"#60a5fa","warehouse":"#a78bfa","contract":"#fbbf24","vehicle":"#f97316","asset":"#34d399"}
+        features = []
+        for r in rows:
+            features.append({
+                "type": "Feature",
+                "id": f"{r['entity_type']}-{r['entity_id']}",
+                "geometry": {"type": "Point", "coordinates": [float(r['longitude']), float(r['latitude'])]},
+                "properties": {
+                    "entity_type": r['entity_type'], "id": r['entity_id'],
+                    "name": r['entity_name'], "category": r['category'],
+                    "status": r['status'], "project_id": r['project_id'],
+                    "extra_info": r['extra_info'],
+                    "color": color_map.get(r['entity_type'], "#94a3b8"),
+                    "popup_title": r['entity_name'],
+                    "popup_subtitle": f"{r['entity_type']} — {r['category'] or ''}",
+                }
+            })
+        by_type = {}
+        for f in features:
+            t = f["properties"]["entity_type"]
+            by_type[t] = by_type.get(t, 0) + 1
+        return {
+            "type": "FeatureCollection", "features": features,
+            "metadata": {"total": len(features), "by_type": by_type, "tenant_id": tenant_id}
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Transaction map failed: {str(e)}")
     finally:
         conn.close()

@@ -15,7 +15,7 @@ DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_PORT = int(os.getenv("DB_PORT", "5433"))
 DB_NAME = os.getenv("DB_NAME", "digital_employees")
 DB_USER = os.getenv("DB_USER", "digital")
-DB_PASS = os.getenv("DB_PASS", "")
+DB_PASS = os.getenv("DB_PASSWORD", os.getenv("DB_PASS", "DigitalPass2026!"))
 
 
 async def _conn():

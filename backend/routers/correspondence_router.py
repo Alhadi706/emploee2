@@ -150,7 +150,7 @@ class IncomingLetterResponse(BaseModel):
     content: Optional[str]
     priority: str
     received_date: date
-    recipient_department_id: int
+    recipient_department_id: Optional[int] = None
     department_name: Optional[str]
     status: str
     created_at: datetime
@@ -178,7 +178,7 @@ class OutgoingLetterResponse(BaseModel):
     recipient_organization: Optional[str]
     subject: str
     priority: str
-    sender_department_id: int
+    sender_department_id: Optional[int] = None
     department_name: Optional[str]
     status: str
     sent_date: Optional[date]
@@ -205,13 +205,13 @@ class InternalMemoResponse(BaseModel):
     reference_number: str
     subject: str
     priority: str
-    sender_employee_id: int
-    sender_department_id: int
-    sender_dept_name: Optional[str]
-    recipient_department_id: Optional[int]
-    recipient_dept_name: Optional[str]
+    sender_employee_id: Optional[int] = None
+    sender_department_id: Optional[int] = None
+    sender_dept_name: Optional[str] = None
+    recipient_department_id: Optional[int] = None
+    recipient_dept_name: Optional[str] = None
     status: str
-    sent_date: Optional[date]
+    sent_date: Optional[date] = None
     created_at: datetime
 
 

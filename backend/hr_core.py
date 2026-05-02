@@ -533,13 +533,14 @@ async def get_employee_by_user_id(pool: asyncpg.Pool, user_id: str) -> Optional[
 
 async def list_employees(
     pool: asyncpg.Pool,
+    tenant_id: str = None,
     department: str = None,
     status: str = None,
     manager_id: int = None,
     limit: int = 100,
     offset: int = 0
 ) -> List[Dict]:
-    """List employees with filters"""
+    """List employees with filters including tenant isolation"""
     async with pool.acquire() as conn:
         query = """
             SELECT e.id, e.employee_number, e.first_name, e.last_name,
@@ -553,6 +554,11 @@ async def list_employees(
         """
         params = []
         param_idx = 1
+
+        if tenant_id:
+            query += f" AND e.tenant_id = ${param_idx}"
+            params.append(tenant_id)
+            param_idx += 1
         
         if department:
             query += f" AND p.department = ${param_idx}"

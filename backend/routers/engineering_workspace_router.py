@@ -9,6 +9,12 @@ from uuid import UUID
 from datetime import datetime, date
 import asyncpg
 import asyncio
+import requests
+
+try:
+    from geopy.geocoders import Nominatim
+except Exception:
+    Nominatim = None
 
 router = APIRouter(prefix="/api/v1/workspace", tags=["Engineering Workspace"])
 
@@ -35,6 +41,39 @@ async def get_db_pool():
 
 # Execute table creations lazily
 _tables_created = False
+
+
+def _geocode_location_text(location_text: Optional[str]) -> tuple[Optional[float], Optional[float]]:
+    """Resolve textual address to coordinates using GeoPy when available, then Nominatim HTTP fallback."""
+    if not location_text or not location_text.strip():
+        return None, None
+
+    query = location_text.strip()
+
+    if Nominatim is not None:
+        try:
+            geolocator = Nominatim(user_agent="digital_employees_spatial_bridge")
+            loc = geolocator.geocode(query, timeout=8)
+            if loc:
+                return float(loc.latitude), float(loc.longitude)
+        except Exception:
+            pass
+
+    try:
+        res = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": query, "format": "json", "limit": 1},
+            headers={"User-Agent": "digital_employees_spatial_bridge/1.0"},
+            timeout=8,
+        )
+        if res.ok:
+            payload = res.json()
+            if payload:
+                return float(payload[0]["lat"]), float(payload[0]["lon"])
+    except Exception:
+        pass
+
+    return None, None
 
 async def init_tables():
     global _tables_created
@@ -253,28 +292,44 @@ async def log_action(conn, entity_type: str, entity_id: str, action: str,
 
 @router.get("/projects")
 async def get_projects():
-    """المصدر الوحيد للمشاريع: workspace.projects"""
+    """المصدر الموحد للمشاريع: workspace.projects + projects_core.projects"""
     await init_tables()
     pool = await get_db_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT id, name, code, description, status, budget, organization,
-                   start_date, end_date, latitude, longitude, location_name,
-                   primary_admin_user_id, created_at
+            SELECT id::text, name, code, description, status, budget, organization,
+                   start_date::text, end_date::text, latitude, longitude, location_name,
+                   primary_admin_user_id, created_at,
+                   NULL::int AS progress_pct, NULL::text AS priority,
+                   NULL::numeric AS spent, NULL::text AS department
             FROM workspace.projects
             WHERE deleted_at IS NULL
-            ORDER BY id DESC
+            UNION ALL
+            SELECT id::text, name, code, description, status, budget::numeric, department AS organization,
+                   start_date::text, end_date::text, lat AS latitude, lon AS longitude,
+                   NULL AS location_name, NULL AS primary_admin_user_id, created_at,
+                   progress_pct, priority, spent, department
+            FROM projects_core.projects
+            WHERE NOT EXISTS (
+                SELECT 1 FROM workspace.projects wp
+                WHERE wp.code = projects_core.projects.code AND wp.deleted_at IS NULL
+            )
+            ORDER BY created_at DESC NULLS LAST
         """)
         return [{
-            "id": str(r["id"]),
+            "id": r["id"],
             "name": r["name"],
             "code": r.get("code"),
             "description": r.get("description"),
             "status": r.get("status"),
+            "priority": r.get("priority"),
+            "progress_percentage": r.get("progress_pct"),
             "budget": float(r["budget"]) if r.get("budget") else None,
-            "organization": r.get("organization"),
-            "start_date": r.get("start_date"),
-            "end_date": r.get("end_date"),
+            "budget_spent": float(r["spent"]) if r.get("spent") else None,
+            "organization": r.get("organization") or r.get("department"),
+            "department": r.get("department") or r.get("organization"),
+            "start_date": str(r.get("start_date")) if r.get("start_date") else None,
+            "end_date": str(r.get("end_date")) if r.get("end_date") else None,
             "latitude": float(r["latitude"]) if r.get("latitude") else None,
             "longitude": float(r["longitude"]) if r.get("longitude") else None,
             "location_name": r.get("location_name"),
@@ -380,9 +435,23 @@ async def import_geojson_project(
 async def create_project(
     project: ProjectBase,
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
+    x_employee_id: Optional[str] = Header(None, alias="X-Employee-ID"),
 ):
     """إنشاء مشروع جديد في workspace.projects (المصدر الوحيد)"""
     tenant_id = x_tenant_id or "aaaaaaaa-0000-4000-a000-000000000001"
+    # تحديد employee_id من الهيدر
+    creator_id_str = x_user_id or x_employee_id or ""
+
+    resolved_lat = project.latitude
+    resolved_lon = project.longitude
+    if (resolved_lat is None or resolved_lon is None) and project.location_name:
+        g_lat, g_lon = _geocode_location_text(project.location_name)
+        if resolved_lat is None:
+            resolved_lat = g_lat
+        if resolved_lon is None:
+            resolved_lon = g_lon
+
     await init_tables()
     pool = await get_db_pool()
 
@@ -399,12 +468,32 @@ async def create_project(
             project.name, project.code, project.description, project.status,
             project.budget, project.organization,
             _parse_date(project.start_date), _parse_date(project.end_date),
-            project.latitude, project.longitude, project.location_name,
+            resolved_lat, resolved_lon, project.location_name,
             project.primary_admin_user_id, tenant_id
         )
-        new_id = str(row["id"])
-        await log_action(conn, "project", new_id, "create", None, {"name": project.name})
-        return {"id": new_id, **project.dict()}
+        new_id = row["id"]
+        await log_action(conn, "project", str(new_id), "create", creator_id_str or None, {"name": project.name})
+        # إضافة المنشئ كـ project_admin تلقائياً
+        if creator_id_str and creator_id_str.strip().isdigit():
+            emp_id = int(creator_id_str.strip())
+            try:
+                emp_exists = await conn.fetchval(
+                    "SELECT id FROM workspace.employees WHERE id = $1", emp_id)
+                if emp_exists:
+                    await conn.execute("""
+                        INSERT INTO workspace.project_memberships
+                            (project_id, employee_id, role, status)
+                        VALUES ($1, $2, 'project_admin', 'active')
+                        ON CONFLICT (project_id, employee_id) DO NOTHING
+                    """, new_id, emp_id)
+            except Exception as e:
+                print(f"[project_memberships] فشل إضافة العضوية: {e}")
+        return {
+            "id": str(new_id),
+            **project.dict(),
+            "latitude": resolved_lat,
+            "longitude": resolved_lon,
+        }
 
 
 # ==== Single Project Endpoints ==== #
@@ -2464,6 +2553,422 @@ async def simulate_scenario(req: SimulateRequest):
     محرك السيناريوهات — يحاكي تأثير حدث على الأصول:
     يحدد الأصول المتأثرة استناداً إلى علاقات المشروع والقرب الجغرافي.
     """
+
+@router.get("/projects/{project_id}/gis-overview")
+async def get_project_gis_overview(
+    project_id: int,
+    site_id: Optional[int] = None,
+    x_tenant_id: Optional[str] = Header(None),
+):
+    """
+    نظرة موحدة للمشروع تربط:
+    - بيانات المشروع والمواقع
+    - طبقات GIS والأصول المكانية
+    - التقدم التنفيذي (مهام/معالم/وثائق/ميزانية)
+    - ملخص جاهز للتقارير والتحليلات
+    """
+    await init_tables()
+    pool = await get_db_pool()
+
+    def _point_feature(feature_id: str, name: str, longitude, latitude, properties: Dict[str, Any]):
+        if longitude is None or latitude is None:
+            return None
+        return {
+            "type": "Feature",
+            "id": feature_id,
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(longitude), float(latitude)]
+            },
+            "properties": {
+                "name": name,
+                **properties,
+            }
+        }
+
+    async with pool.acquire() as conn:
+        await _ensure_sites_table(conn)
+
+        project_query = """
+            SELECT
+                p.id,
+                p.tenant_id,
+                p.name,
+                p.code,
+                p.status,
+                p.description,
+                p.organization,
+                p.budget,
+                p.start_date,
+                p.end_date,
+                p.location_name,
+                p.latitude,
+                p.longitude,
+                CASE
+                    WHEN p.geometry IS NOT NULL THEN ST_AsGeoJSON(p.geometry)
+                    ELSE NULL
+                END AS geometry_geojson
+            FROM workspace.projects p
+            WHERE p.id = $1
+              AND p.deleted_at IS NULL
+              AND ($2::text IS NULL OR p.tenant_id = $2)
+        """
+        project = await conn.fetchrow(project_query, project_id, x_tenant_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="المشروع غير موجود أو لا يتبع هذا المستأجر")
+
+        if site_id is not None:
+            site_exists = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM workspace.project_sites WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL)",
+                site_id, project_id
+            )
+            if not site_exists:
+                raise HTTPException(status_code=404, detail="الموقع غير موجود ضمن هذا المشروع")
+
+        site_rows = await conn.fetch(
+            """
+            SELECT
+                s.id,
+                s.project_id,
+                s.name,
+                s.code,
+                s.site_type,
+                s.description,
+                s.latitude,
+                s.longitude,
+                s.status,
+                s.parent_site_id,
+                s.created_at,
+                s.updated_at,
+                CASE
+                    WHEN s.geometry IS NOT NULL THEN ST_AsGeoJSON(s.geometry)
+                    ELSE NULL
+                END AS geometry_geojson,
+                COALESCE(ls.layer_count, 0) AS layer_count,
+                COALESCE(ast.asset_count, 0) AS asset_count
+            FROM workspace.project_sites s
+            LEFT JOIN (
+                SELECT site_id, COUNT(*) AS layer_count
+                FROM workspace.layers
+                WHERE project_id = $1 AND deleted_at IS NULL
+                GROUP BY site_id
+            ) ls ON ls.site_id = s.id
+            LEFT JOIN (
+                SELECT site_id, COUNT(*) AS asset_count
+                FROM workspace.assets
+                WHERE deleted_at IS NULL
+                GROUP BY site_id
+            ) ast ON ast.site_id = s.id
+            WHERE s.project_id = $1
+              AND s.deleted_at IS NULL
+              AND ($2::int IS NULL OR s.id = $2)
+            ORDER BY s.id ASC
+            """,
+            project_id,
+            site_id
+        )
+
+        layer_rows = await conn.fetch(
+            """
+            SELECT
+                l.id,
+                l.name,
+                l.layer_type,
+                l.status,
+                l.color,
+                l.site_id,
+                l.parent_layer_id,
+                COALESCE(NULLIF(TRIM(l.department), ''), 'غير مصنف') AS department,
+                l.responsible_employee_id,
+                l.created_at
+            FROM workspace.layers l
+            WHERE l.project_id = $1
+              AND l.deleted_at IS NULL
+              AND ($2::int IS NULL OR l.site_id = $2)
+            ORDER BY l.created_at DESC
+            """,
+            project_id,
+            site_id
+        )
+
+        asset_rows = await conn.fetch(
+            """
+            SELECT
+                a.id,
+                a.asset_id,
+                a.asset_name,
+                a.asset_type,
+                a.status,
+                a.health_score,
+                a.department_owner,
+                a.site_id,
+                a.layer_id,
+                CASE
+                    WHEN a.geometry IS NOT NULL THEN ST_AsGeoJSON(a.geometry)
+                    ELSE NULL
+                END AS geometry_geojson
+            FROM workspace.assets a
+            LEFT JOIN workspace.layers l ON l.id = a.layer_id
+            WHERE a.deleted_at IS NULL
+              AND (
+                                        a.project_id = $3
+                                        OR l.project_id = $1
+                    OR a.site_id IN (
+                        SELECT id FROM workspace.project_sites
+                                                WHERE project_id = $1 AND deleted_at IS NULL
+                    )
+              )
+              AND ($2::int IS NULL OR a.site_id = $2)
+            ORDER BY a.created_at DESC NULLS LAST
+            """,
+            project_id,
+                        site_id,
+                        str(project_id)
+        )
+
+        execution_row = await conn.fetchrow(
+            """
+            WITH budget_stats AS (
+                SELECT
+                    COUNT(*) AS budgets_count,
+                    COALESCE(SUM(allocated_amount), 0) AS allocated_amount,
+                    COALESCE(SUM(spent_amount), 0) AS spent_amount
+                FROM workspace.project_budgets
+                WHERE project_id = $1
+                  AND ($2::text IS NULL OR tenant_id = $2)
+            ),
+            milestone_stats AS (
+                SELECT
+                    COUNT(*) AS milestones_count,
+                    COUNT(*) FILTER (WHERE LOWER(COALESCE(status, '')) IN ('completed', 'done', 'closed')) AS completed_milestones
+                FROM workspace.milestones
+                WHERE project_id = $1
+                  AND ($2::text IS NULL OR tenant_id = $2)
+            ),
+            task_stats AS (
+                SELECT
+                    COUNT(*) AS tasks_count,
+                    COUNT(*) FILTER (WHERE LOWER(COALESCE(status, '')) IN ('completed', 'done', 'closed')) AS completed_tasks,
+                    COUNT(*) FILTER (WHERE LOWER(COALESCE(status, '')) IN ('pending', 'open', 'todo', 'in_progress')) AS open_tasks
+                FROM workspace.tasks
+                WHERE project_id = $1
+                  AND ($2::text IS NULL OR tenant_id = $2)
+            ),
+            document_stats AS (
+                SELECT COUNT(*) AS documents_count
+                FROM workspace.documents
+                WHERE project_id = $1
+                  AND ($2::text IS NULL OR tenant_id = $2)
+            )
+            SELECT *
+            FROM budget_stats, milestone_stats, task_stats, document_stats
+            """,
+            project_id,
+            x_tenant_id
+        )
+
+        layer_department_counts: Dict[str, int] = {}
+        for row in layer_rows:
+            layer_department_counts[row['department']] = layer_department_counts.get(row['department'], 0) + 1
+
+        asset_department_stats: Dict[str, Dict[str, int]] = {}
+        mapped_assets = 0
+        for row in asset_rows:
+            department = row['department_owner'] or 'غير مصنف'
+            stats = asset_department_stats.setdefault(
+                department,
+                {"total": 0, "critical": 0, "warning": 0, "healthy": 0, "mapped": 0}
+            )
+            stats['total'] += 1
+            if row['geometry_geojson']:
+                stats['mapped'] += 1
+                mapped_assets += 1
+            score = row['health_score'] if row['health_score'] is not None else 100
+            if score < 50:
+                stats['critical'] += 1
+            elif score < 80:
+                stats['warning'] += 1
+            else:
+                stats['healthy'] += 1
+
+        mapped_sites = sum(
+            1 for row in site_rows
+            if row['geometry_geojson'] or (row['longitude'] is not None and row['latitude'] is not None)
+        )
+        site_features = []
+        for row in site_rows:
+            if row['geometry_geojson']:
+                site_features.append({
+                    "type": "Feature",
+                    "id": f"site-{row['id']}",
+                    "geometry": json.loads(row['geometry_geojson']),
+                    "properties": {
+                        "site_id": row['id'],
+                        "project_id": row['project_id'],
+                        "name": row['name'],
+                        "code": row['code'],
+                        "site_type": row['site_type'],
+                        "status": row['status'],
+                        "layer_count": row['layer_count'],
+                        "asset_count": row['asset_count'],
+                    }
+                })
+            else:
+                feature = _point_feature(
+                    f"site-{row['id']}",
+                    row['name'],
+                    row['longitude'],
+                    row['latitude'],
+                    {
+                        "site_id": row['id'],
+                        "project_id": row['project_id'],
+                        "code": row['code'],
+                        "site_type": row['site_type'],
+                        "status": row['status'],
+                        "layer_count": row['layer_count'],
+                        "asset_count": row['asset_count'],
+                    }
+                )
+                if feature:
+                    site_features.append(feature)
+
+        asset_features = []
+        for row in asset_rows[:300]:
+            if row['geometry_geojson']:
+                asset_features.append({
+                    "type": "Feature",
+                    "id": f"asset-{row['id']}",
+                    "geometry": json.loads(row['geometry_geojson']),
+                    "properties": {
+                        "asset_id": row['asset_id'],
+                        "asset_name": row['asset_name'],
+                        "asset_type": row['asset_type'],
+                        "status": row['status'],
+                        "health_score": row['health_score'],
+                        "department_owner": row['department_owner'],
+                        "site_id": row['site_id'],
+                        "layer_id": str(row['layer_id']) if row['layer_id'] else None,
+                    }
+                })
+
+        project_feature = None
+        if project['geometry_geojson']:
+            project_feature = {
+                "type": "Feature",
+                "id": f"project-{project['id']}",
+                "geometry": json.loads(project['geometry_geojson']),
+                "properties": {
+                    "project_id": project['id'],
+                    "name": project['name'],
+                    "status": project['status'],
+                    "budget": float(project['budget']) if project['budget'] is not None else 0,
+                    "location_name": project['location_name'],
+                }
+            }
+        else:
+            project_feature = _point_feature(
+                f"project-{project['id']}",
+                project['name'],
+                project['longitude'],
+                project['latitude'],
+                {
+                    "project_id": project['id'],
+                    "status": project['status'],
+                    "budget": float(project['budget']) if project['budget'] is not None else 0,
+                    "location_name": project['location_name'],
+                }
+            )
+
+        allocated_amount = float(execution_row['allocated_amount'] or 0)
+        spent_amount = float(execution_row['spent_amount'] or 0)
+        budget_utilization = round((spent_amount / allocated_amount) * 100, 2) if allocated_amount > 0 else 0.0
+        task_completion = round((execution_row['completed_tasks'] / execution_row['tasks_count']) * 100, 2) if execution_row['tasks_count'] else 0.0
+        milestone_completion = round((execution_row['completed_milestones'] / execution_row['milestones_count']) * 100, 2) if execution_row['milestones_count'] else 0.0
+
+        recommendations = []
+        if not site_rows:
+            recommendations.append("إنشاء مواقع للمشروع حتى يمكن ربطه فعلياً بالخريطة والتحليلات المكانية")
+        if site_rows and mapped_sites < len(site_rows):
+            recommendations.append("استكمال الإحداثيات أو الهندسة للمواقع الناقصة لرفع تغطية GIS")
+        if not layer_rows:
+            recommendations.append("إنشاء طبقات GIS تشغيلية وربطها بالمواقع والأقسام")
+        if not asset_rows:
+            recommendations.append("ربط الأصول أو المعالم التشغيلية بالمشروع والمواقع لتمكين التحليلات الفنية")
+        if budget_utilization == 0 and execution_row['budgets_count'] == 0:
+            recommendations.append("ربط ميزانية المشروع لإظهار مؤشرات الصرف والتقارير التنفيذية")
+        if execution_row['tasks_count'] == 0:
+            recommendations.append("إضافة مهام ومعالم تشغيلية حتى تظهر مؤشرات التقدم والتوقعات")
+
+        return {
+            "success": True,
+            "project": {
+                "id": project['id'],
+                "tenant_id": project['tenant_id'],
+                "name": project['name'],
+                "code": project['code'],
+                "status": project['status'],
+                "description": project['description'],
+                "organization": project['organization'],
+                "budget": float(project['budget']) if project['budget'] is not None else None,
+                "start_date": project['start_date'].isoformat() if project['start_date'] else None,
+                "end_date": project['end_date'].isoformat() if project['end_date'] else None,
+                "location_name": project['location_name'],
+                "latitude": float(project['latitude']) if project['latitude'] is not None else None,
+                "longitude": float(project['longitude']) if project['longitude'] is not None else None,
+                "has_geometry": bool(project['geometry_geojson']),
+            },
+            "spatial_summary": {
+                "sites_total": len(site_rows),
+                "sites_mapped": mapped_sites,
+                "layers_total": len(layer_rows),
+                "assets_total": len(asset_rows),
+                "assets_mapped": mapped_assets,
+                "gis_coverage_pct": round(((mapped_sites + mapped_assets) / max(len(site_rows) + len(asset_rows), 1)) * 100, 2),
+            },
+            "execution_summary": {
+                "budgets_count": execution_row['budgets_count'],
+                "allocated_amount": allocated_amount,
+                "spent_amount": spent_amount,
+                "budget_utilization_pct": budget_utilization,
+                "milestones_count": execution_row['milestones_count'],
+                "completed_milestones": execution_row['completed_milestones'],
+                "milestone_completion_pct": milestone_completion,
+                "tasks_count": execution_row['tasks_count'],
+                "completed_tasks": execution_row['completed_tasks'],
+                "open_tasks": execution_row['open_tasks'],
+                "task_completion_pct": task_completion,
+                "documents_count": execution_row['documents_count'],
+            },
+            "department_linkage": {
+                "layer_departments": layer_department_counts,
+                "asset_departments": asset_department_stats,
+                "linked_departments_count": len(set(list(layer_department_counts.keys()) + list(asset_department_stats.keys()))),
+            },
+            "sites": [dict(row) for row in site_rows],
+            "layers": [
+                {
+                    **dict(row),
+                    "id": str(row['id']),
+                    "parent_layer_id": str(row['parent_layer_id']) if row['parent_layer_id'] else None,
+                }
+                for row in layer_rows
+            ],
+            "report_context": {
+                "project_feature": project_feature,
+                "sites_geojson": {
+                    "type": "FeatureCollection",
+                    "features": site_features,
+                },
+                "assets_geojson": {
+                    "type": "FeatureCollection",
+                    "features": asset_features,
+                    "truncated": len(asset_rows) > len(asset_features),
+                }
+            },
+            "recommendations": recommendations,
+            "generated_at": datetime.utcnow().isoformat(),
+        }
+
     await init_tables()
     pool = await get_db_pool()
 

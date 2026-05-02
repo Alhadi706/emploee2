@@ -116,6 +116,7 @@ async def init_finance_schema(pool: asyncpg.Pool):
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS finance_core.budgets (
                 id SERIAL PRIMARY KEY,
+                tenant_id TEXT NOT NULL DEFAULT 'aaaaaaaa-0000-4000-a000-000000000001',
                 budget_code VARCHAR(50) UNIQUE NOT NULL,
                 budget_name VARCHAR(200) NOT NULL,
                 budget_name_ar VARCHAR(200),
@@ -155,6 +156,11 @@ async def init_finance_schema(pool: asyncpg.Pool):
                     reserved_amount >= 0
                 )
             )
+        """)
+
+        await conn.execute("""
+            ALTER TABLE finance_core.budgets
+            ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'aaaaaaaa-0000-4000-a000-000000000001'
         """)
         
         # ====================================================================
@@ -358,6 +364,7 @@ async def init_finance_schema(pool: asyncpg.Pool):
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_budgets_parent ON finance_core.budgets(parent_budget_id)")
         
         # Budget allocations
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_budgets_tenant ON finance_core.budgets(tenant_id)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_budget_allocations_budget ON finance_core.budget_allocations(budget_id)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_budget_allocations_category ON finance_core.budget_allocations(category)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_budget_allocations_dates ON finance_core.budget_allocations(start_date, end_date)")
@@ -476,12 +483,13 @@ async def create_budget(pool: asyncpg.Pool, data: Dict, created_by: str) -> int:
         
         row = await conn.fetchrow("""
             INSERT INTO finance_core.budgets 
-            (budget_code, budget_name, budget_name_ar, budget_type, budget_year,
+            (tenant_id, budget_code, budget_name, budget_name_ar, budget_type, budget_year,
              start_date, end_date, entity_type, entity_id,
              total_amount, parent_budget_id, status, notes, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING id
-        """, data['budget_code'], data['budget_name'], data.get('budget_name_ar'),
+        """, data.get('tenant_id', 'aaaaaaaa-0000-4000-a000-000000000001'),
+            data['budget_code'], data['budget_name'], data.get('budget_name_ar'),
             data['budget_type'], data['budget_year'],
             data['start_date'], data['end_date'],
             data.get('entity_type'), data.get('entity_id'),
@@ -538,6 +546,11 @@ async def list_budgets(pool: asyncpg.Pool, filters: Optional[Dict] = None) -> Li
     """
     params = []
     param_count = 0
+
+    if 'tenant_id' in filters:
+        param_count += 1
+        query += f" AND b.tenant_id = ${param_count}"
+        params.append(filters['tenant_id'])
     
     if 'budget_type' in filters:
         param_count += 1

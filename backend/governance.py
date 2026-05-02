@@ -404,10 +404,11 @@ async def get_current_user(request: Request) -> Dict[str, str]:
     """
     user_id = extract_user_id_from_request(request)
     header_role = request.headers.get("X-User-Role") or request.headers.get("X-Role")
+    tenant_id = request.headers.get("X-Tenant-ID") or "aaaaaaaa-0000-4000-a000-000000000001"
 
     if header_role:
         role = _normalize_role_name(header_role)
-        return {"user_id": user_id, "role": role}
+        return {"user_id": user_id, "role": role, "tenant_id": tenant_id}
 
     role = UserRole.VIEWER.value
     try:
@@ -420,7 +421,7 @@ async def get_current_user(request: Request) -> Dict[str, str]:
         # Keep auth compatibility path non-blocking.
         logger.debug(f"get_current_user fallback to VIEWER for {user_id}: {e}")
 
-    return {"user_id": user_id, "role": role}
+    return {"user_id": user_id, "role": role, "tenant_id": tenant_id}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

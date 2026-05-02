@@ -764,3 +764,92 @@ async def export_contracts_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=contracts.csv"}
     )
+
+
+@router.get("/unified")
+async def unified_report(x_tenant_id: Optional[str] = Header(None)):
+    """تقرير موحد — يجمع بيانات جميع الوحدات المربوطة"""
+    tid  = _tid(x_tenant_id)
+    conn = await _conn()
+    try:
+        # projects + milestones
+        projects = await conn.fetchval("SELECT COUNT(*) FROM workspace.projects WHERE tenant_id=$1", tid)
+        milestones = await conn.fetch("""
+            SELECT milestone_name, status, planned_percentage, actual_percentage
+            FROM project_control.project_milestones WHERE tenant_id=$1 ORDER BY id
+        """, tid)
+
+        # hr assignments
+        assignments = await conn.fetch("""
+            SELECT pa.status, pa.notes, p.name AS project_name,
+                   e.name AS employee_name, pos.position_name_ar AS position
+            FROM hr_core.position_assignments pa
+            LEFT JOIN workspace.projects p ON p.id=pa.project_id
+            LEFT JOIN workspace.employees e ON e.id=pa.employee_id
+            LEFT JOIN hr_core.positions pos ON pos.id=pa.position_id
+            WHERE pa.tenant_id=$1
+        """, tid)
+
+        # contracts
+        contracts = await conn.fetch("""
+            SELECT c.contract_number, c.contract_title, c.contract_value, c.status,
+                   p.name AS project_name, k.contractor_name
+            FROM contracts_core.contracts c
+            LEFT JOIN workspace.projects p ON p.id=c.project_id
+            LEFT JOIN contracts_core.contractors k ON k.id=c.contractor_id
+            WHERE c.tenant_id=$1
+        """, tid)
+
+        # journal entries
+        journal = await conn.fetch("""
+            SELECT je.entry_number, je.description, je.entry_date, je.status,
+                   p.name AS project_name,
+                   COALESCE(SUM(jl.debit),0) AS total_debit
+            FROM accounting_core.journal_entries je
+            LEFT JOIN workspace.projects p ON p.id=je.project_id
+            LEFT JOIN accounting_core.journal_entry_lines jl ON jl.journal_entry_id=je.id
+            WHERE je.tenant_id=$1
+            GROUP BY je.id, je.entry_number, je.description, je.entry_date, je.status, p.name
+            ORDER BY je.entry_date DESC
+        """, tid)
+
+        # correspondence
+        incoming = await conn.fetchval("SELECT COUNT(*) FROM admin_core.incoming_letters")
+        outgoing = await conn.fetchval("SELECT COUNT(*) FROM admin_core.outgoing_letters")
+
+        # workflow approvals
+        approvals = await conn.fetchval(
+            "SELECT COUNT(*) FROM workflow_core.approval_requests WHERE tenant_id=$1", tid
+        ) if True else 0
+
+        try:
+            approvals = await conn.fetchval(
+                "SELECT COUNT(*) FROM workflow_core.approval_requests WHERE tenant_id=$1", tid
+            )
+        except Exception:
+            approvals = 0
+
+    finally:
+        await conn.close()
+
+    from datetime import datetime
+    return {
+        "generated_at": datetime.utcnow().isoformat(),
+        "tenant_id": tid,
+        "summary": {
+            "projects": projects,
+            "milestones": len(milestones),
+            "hr_assignments": len(assignments),
+            "contracts": len(contracts),
+            "journal_entries": len(journal),
+            "incoming_letters": incoming,
+            "outgoing_letters": outgoing,
+            "workflow_approvals": approvals,
+        },
+        "milestones": _rows(milestones),
+        "hr_assignments": _rows(assignments),
+        "contracts": _rows(contracts),
+        "journal_entries": _rows(journal),
+        "correspondence": {"incoming": incoming, "outgoing": outgoing},
+        "workflow": {"approval_requests": approvals},
+    }

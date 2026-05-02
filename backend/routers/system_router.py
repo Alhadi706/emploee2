@@ -8,7 +8,7 @@ Date: March 4, 2026
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from typing import Dict, Optional
+from typing import Dict, Optional, List
 from datetime import datetime
 import sys
 import os
@@ -354,6 +354,128 @@ async def test_database_connection():
             "connected": False,
             "error": str(e),
             "timestamp": datetime.utcnow().isoformat()
+        }
+
+
+# ============================================================================
+# LIVE HEALTH STATS — used by system-explorer dashboard
+# ============================================================================
+
+@router.get("/health-stats", summary="Live System Health Stats")
+async def get_health_stats():
+    """
+    Returns real-time row counts per domain schema for the Production Tracer.
+    Queries all key schemas and returns counts grouped by domain.
+    """
+    SCHEMAS = [
+        'hr_core', 'finance_core', 'assets_core', 'projects_core',
+        'admin_core', 'gis_data', 'workspace', 'inventory_core', 'procurement_core'
+    ]
+
+    counts: Dict[str, Dict[str, int]] = {s: {} for s in SCHEMAS}
+
+    if not POOL_AVAILABLE or db_pool is None:
+        return {
+            "status": "degraded",
+            "timestamp": datetime.utcnow().isoformat(),
+            "schemas": counts,
+            "error": "DB pool not available"
+        }
+
+    try:
+        async with db_pool.pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT table_schema, table_name
+                FROM information_schema.tables
+                WHERE table_schema = ANY($1::text[])
+                  AND table_type = 'BASE TABLE'
+                ORDER BY table_schema, table_name
+            """, SCHEMAS)
+
+            for row in rows:
+                schema = row['table_schema']
+                table  = row['table_name']
+                try:
+                    cnt = await conn.fetchval(
+                        f'SELECT COUNT(*) FROM {schema}.{table}'
+                    )
+                    counts[schema][table] = int(cnt)
+                except Exception:
+                    counts[schema][table] = -1
+
+        # ── Aggregate totals per domain ──────────────────────────────────────
+        def total(schema: str) -> int:
+            return sum(v for v in counts.get(schema, {}).values() if v >= 0)
+
+        def nonempty(schema: str) -> int:
+            return sum(1 for v in counts.get(schema, {}).values() if v > 0)
+
+        return {
+            "status": "ok",
+            "timestamp": datetime.utcnow().isoformat(),
+            "schemas": counts,
+            "summary": {
+                "hr": {
+                    "employees":  counts.get("hr_core", {}).get("employees", 0),
+                    "positions":  counts.get("hr_core", {}).get("positions", 0),
+                    "grades":     counts.get("hr_core", {}).get("grades", 0),
+                    "total_rows": total("hr_core"),
+                    "live_tables": nonempty("hr_core"),
+                },
+                "finance": {
+                    "budgets":    counts.get("finance_core", {}).get("budgets", 0),
+                    "expenses":   counts.get("finance_core", {}).get("expenses", 0),
+                    "total_rows": total("finance_core"),
+                    "live_tables": nonempty("finance_core"),
+                },
+                "admin": {
+                    "incoming_letters": counts.get("admin_core", {}).get("incoming_letters", 0),
+                    "outgoing_letters": counts.get("admin_core", {}).get("outgoing_letters", 0),
+                    "total_rows": total("admin_core"),
+                    "live_tables": nonempty("admin_core"),
+                },
+                "gis": {
+                    "layers":     counts.get("gis_data", {}).get("layers", 0),
+                    "total_rows": total("gis_data"),
+                    "live_tables": nonempty("gis_data"),
+                },
+                "projects": {
+                    "projects":   counts.get("projects_core", {}).get("projects", 0),
+                    "total_rows": total("projects_core"),
+                    "live_tables": nonempty("projects_core"),
+                },
+                "inventory": {
+                    "warehouses":  counts.get("inventory_core", {}).get("warehouses", 0),
+                    "items":       counts.get("inventory_core", {}).get("inventory_items", 0),
+                    "total_rows":  total("inventory_core"),
+                    "live_tables": nonempty("inventory_core"),
+                },
+                "procurement": {
+                    "suppliers":   counts.get("procurement_core", {}).get("suppliers", 0),
+                    "orders":      counts.get("procurement_core", {}).get("purchase_orders", 0),
+                    "total_rows":  total("procurement_core"),
+                    "live_tables": nonempty("procurement_core"),
+                },
+                "workspace": {
+                    "projects":    counts.get("workspace", {}).get("projects", 0),
+                    "employees":   counts.get("workspace", {}).get("employees", 0),
+                    "total_rows":  total("workspace"),
+                    "live_tables": nonempty("workspace"),
+                },
+                "assets": {
+                    "assets":      counts.get("assets_core", {}).get("assets", 0),
+                    "total_rows":  total("assets_core"),
+                    "live_tables": nonempty("assets_core"),
+                },
+            }
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "timestamp": datetime.utcnow().isoformat(),
+            "schemas": counts,
+            "error": str(e)
         }
 
 

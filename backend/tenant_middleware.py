@@ -111,6 +111,9 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
             "/chat",  # Legacy AI chat endpoint (backward compatibility)
             "/api/ai",  # All AI endpoints (public access for assistant)
             "/gis",  # GIS endpoints (spatial data access)
+            "/api/v1/gis",  # GIS API endpoints (spatial data access)
+            "/api/v1/erp-spatial",  # ERP-GIS integration (tenant-scoped via query param)
+            "/api/v1/gis/governance",  # GIS Layer Governance (tenant-scoped via query param)
             "/admin-control",  # Admin Control Center (system-level admin) - NO /api prefix
             "/api/v1/procurement",  # Procurement module (ERP)
             "/api/v1/inventory",  # Inventory module (ERP)
@@ -119,6 +122,7 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
             "/api/v1/contracts",  # Contracts & contractors (ERP)
             "/api/v1/project-control",  # Project execution & progress tracking (ERP)
             "/api/v1/corrosion",        # Corrosion management (dedicated DB connection)
+            "/api/v1/map",              # Map layers (unified map - public spatial data)
         ]
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:

@@ -316,73 +316,6 @@ async def multi_source_corridor_full(
 
 _refine_jobs: Dict[str, Dict[str, Any]] = {}
 
-# ── Corridor-level merged results (across all analysis runs) ──────────────────
-# Key: corridor_id → list of merged candidate dicts
-_corridor_merged: Dict[str, List[Dict[str, Any]]] = {}
-
-
-def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
-    """Approximate distance in metres between two WGS84 points."""
-    import math
-    R = 6_371_000.0
-    dlat = math.radians(lat2 - lat1)
-    dlon = math.radians(lon2 - lon1)
-    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
-    return 2 * R * math.asin(math.sqrt(a))
-
-
-def _merge_candidates_into_corridor(corridor_id: str, new_candidates: List[Dict[str, Any]]) -> None:
-    """
-    Spatially merge new candidates into the corridor-level store.
-    Two candidates within MERGE_RADIUS_M are considered the same leak point.
-    The one with the higher score is kept; evidence lists are combined.
-    """
-    MERGE_RADIUS_M = 400.0  # candidates within 400m = same leak
-
-    existing = _corridor_merged.setdefault(corridor_id, [])
-
-    for nc in new_candidates:
-        nc_lon = nc.get("center_lon") or nc.get("lon", 0.0)
-        nc_lat = nc.get("center_lat") or nc.get("lat", 0.0)
-        nc_score = float(nc.get("score", 0.0))
-
-        matched = None
-        for ec in existing:
-            ec_lon = ec.get("center_lon") or ec.get("lon", 0.0)
-            ec_lat = ec.get("center_lat") or ec.get("lat", 0.0)
-            if _haversine_m(nc_lon, nc_lat, ec_lon, ec_lat) <= MERGE_RADIUS_M:
-                matched = ec
-                break
-
-        if matched is None:
-            # New unique point — add to store
-            existing.append(dict(nc))
-        else:
-            # Merge: keep highest score, combine evidence
-            ec_score = float(matched.get("score", 0.0))
-            if nc_score > ec_score:
-                # Replace core fields with better candidate
-                matched.update({
-                    "score":      nc_score,
-                    "center_lon": nc_lon,
-                    "center_lat": nc_lat,
-                    "confidence": nc.get("confidence", matched.get("confidence")),
-                })
-            # Combine evidence from both (deduplicate by type)
-            ec_ev = {e.get("type"): e for e in (matched.get("evidence") or [])}
-            for ev in (nc.get("evidence") or []):
-                t = ev.get("type")
-                if t not in ec_ev or float(ev.get("value", 0)) > float(ec_ev[t].get("value", 0)):
-                    ec_ev[t] = ev
-            matched["evidence"] = list(ec_ev.values())
-            # Track how many runs found this point
-            matched["run_count"] = matched.get("run_count", 1) + 1
-            # Higher run_count = stronger confidence
-            matched["score"] = round(max(ec_score, nc_score) + 0.1 * matched["run_count"], 3)
-
-    # Sort by score descending
-    existing.sort(key=lambda c: float(c.get("score", 0.0)), reverse=True)
-
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -448,15 +381,10 @@ async def _run_refine_background(job_id: str, body: CorridorRefineRequest) -> No
                 progress_ratio=0.45, current_stage_label="المرحلة ج: تكرير نوافذ الرصد")
 
         async def _prog_refine(info: dict) -> None:
+            total = info.get("total_patches", job.get("total_patches", 0)) or 0
             cur   = info.get("current_patch",  job.get("current_patch",  0)) or 0
-            total = info.get("total_patches",  job.get("total_patches",  0)) or 0
-            # Use progress_ratio directly from engine if provided (it spans 0.45→0.95)
-            # Fallback: compute from patch position
-            ratio = (
-                info["progress_ratio"]
-                if "progress_ratio" in info
-                else (0.45 + 0.5 * (cur / total) if total > 0 else job.get("progress_ratio", 0.45))
-            )
+            # progress_ratio: phase C spans 0.45 → 0.95
+            ratio = 0.45 + 0.5 * (cur / total) if total > 0 else job.get("progress_ratio", 0.45)
             _update(
                 phase                = info.get("phase", "refining"),
                 message_ar           = info.get("message_ar", ""),
@@ -481,32 +409,12 @@ async def _run_refine_background(job_id: str, body: CorridorRefineRequest) -> No
         )
 
         # ── Done ──────────────────────────────────────────────────────────────
-        completed_candidates = [asdict(c) for c in candidates]
-
-        # ── Extract best intelligence report from top-scored candidate ─────────
-        best_report_ar = ""
-        for cand_dict in completed_candidates:
-            rpt = cand_dict.get("intelligence_report_ar", "") or ""
-            if rpt and len(rpt) > len(best_report_ar):
-                best_report_ar = rpt
-
-        # ── Merge into corridor-level store ───────────────────────────────────
-        cid = (body.corridor_id or "").strip()
-        if cid:
-            _merge_candidates_into_corridor(cid, completed_candidates)
-            merged_total = len(_corridor_merged.get(cid, []))
-        else:
-            merged_total = len(completed_candidates)
-
         _update(
             status          = "completed",
             phase           = "completed",
-            message_ar      = f"اكتمل — {len(candidates)} منطقة مرشّحة ({merged_total} مدمجة للممر)",
-            candidates      = completed_candidates,
+            message_ar      = f"اكتمل — {len(candidates)} منطقة مرشّحة",
+            candidates      = [asdict(c) for c in candidates],
             candidate_count = len(candidates),
-            merged_candidates = _corridor_merged.get(cid, completed_candidates),
-            merged_count    = merged_total,
-            sic_report_ar   = best_report_ar,
             completed_at    = _now_iso(),
         )
 
@@ -557,8 +465,6 @@ async def start_corridor_refine(
         "current_stage_label": "",
         "partial_candidates":  [],
         "candidates":          [],
-        "merged_candidates":   [],
-        "merged_count":        0,
         "sic_detections":      [],
         "sic_events":          [],
         "sic_sector_ranking":  [],
@@ -592,11 +498,10 @@ async def get_corridor_refine_status(job_id: str) -> Dict[str, Any]:
     Status values: "queued" | "running" | "completed" | "failed" | "not_found"
 
     When completed, the response includes:
-    - candidates[]          — LeakCandidate zone polygons with evidence (this run)
-    - merged_candidates[]   — All candidates merged across ALL runs for this corridor
-    - sic_detections[]      — Standard detection points (from SIC sub-analysis)
-    - sic_sector_ranking[]  — Sector priority ranking
-    - sic_temporal_data[]   — Temporal epoch data for charts
+    - candidates[]        — LeakCandidate zone polygons with evidence
+    - sic_detections[]    — Standard detection points (from SIC sub-analysis)
+    - sic_sector_ranking[]— Sector priority ranking
+    - sic_temporal_data[] — Temporal epoch data for charts
     """
     job = _refine_jobs.get(job_id)
     if not job:
@@ -606,28 +511,6 @@ async def get_corridor_refine_status(job_id: str) -> Dict[str, Any]:
             "error":   "Job not found — may have expired or never created",
         }
     return job
-
-
-@multi_source_router.get("/corridor-merged/{corridor_id}")
-async def get_corridor_merged_results(corridor_id: str) -> Dict[str, Any]:
-    """
-    MNT-S13.9 — Return aggregated/merged candidates from ALL past analysis runs for a corridor.
-    Candidates from different runs that are within 400m of each other are merged
-    into one point (highest score kept, evidence combined).
-    """
-    merged = _corridor_merged.get(corridor_id, [])
-    return {
-        "corridor_id":    corridor_id,
-        "candidate_count": len(merged),
-        "candidates":     merged,
-    }
-
-
-@multi_source_router.delete("/corridor-merged/{corridor_id}")
-async def clear_corridor_merged_results(corridor_id: str) -> Dict[str, Any]:
-    """Clear merged results for a corridor (start fresh accumulation)."""
-    _corridor_merged.pop(corridor_id, None)
-    return {"corridor_id": corridor_id, "cleared": True}
 
 
 @multi_source_router.get("/status")

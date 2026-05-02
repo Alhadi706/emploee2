@@ -178,9 +178,9 @@ async def create_budget_endpoint(
     """Create budget (FINANCE access)"""
     try:
         pool = await get_pool()
-        budget_id = await finance_core.create_budget(
-            pool, data.dict(), current_user['username']
-        )
+        payload = data.dict()
+        payload['tenant_id'] = current_user.get('tenant_id') or 'aaaaaaaa-0000-4000-a000-000000000001'
+        budget_id = await finance_core.create_budget(pool, payload, current_user.get('user_id', 'system'))
         return {"success": True, "budget_id": budget_id}
     except Exception as e:
         logger.error(f"Error creating budget: {e}")
@@ -209,6 +209,7 @@ async def list_budgets_endpoint(
         if entity_type and entity_id:
             filters['entity_type'] = entity_type
             filters['entity_id'] = entity_id
+        filters['tenant_id'] = current_user.get('tenant_id') or 'aaaaaaaa-0000-4000-a000-000000000001'
         
         budgets = await finance_core.list_budgets(pool, filters)
         return {"success": True, "budgets": budgets}
